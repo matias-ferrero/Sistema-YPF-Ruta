@@ -102,7 +102,7 @@ struct EstacionDeServicio { // realmente es un Surtidor (Lider)
 **Mensajes:**
 - mandar_a_admin_pago()
 - buscar_nuevo_admin_regional()
-- asignar_surtidor() → Addr<Surtidor>
+- asignar_surtidor() → Addr< Surtidor>
 
 ---
 ### Surtidor
@@ -119,8 +119,8 @@ struct Surtidor {
 ```
 
 **Mensajes:**
-- registrar_pago(Addr<TarjetaRuta>, Gasto) --> Gasto 
-- es_autorizado_el_pago(Addr<TarjetaRuta>, Gasto) --> bool
+- registrar_pago(Addr< TarjetaRuta>, Gasto) --> Gasto 
+- es_autorizado_el_pago(Addr< TarjetaRuta>, Gasto) --> bool
 
 ---
 ### Tarjeta Ruta
@@ -138,8 +138,8 @@ struct TarjetaRuta {
 ```
 
 **Mensajes:**
-- llegar_a_estacion_de_servicio(enum) → Addr<Surtidor> // surtidor libre
-- cargar_nafta(Addr<Surtidor>, request(litros, limite)) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
+- llegar_a_estacion_de_servicio(enum) → Addr< Surtidor> // surtidor libre
+- cargar_nafta(Addr< Surtidor>, request(litros, limite)) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
 TODO/WIP: de dónde la tarjeta saca el enum de la estación de servicios 
 
 ---
@@ -187,7 +187,7 @@ Que sucede en cada caso al sufrir una caída de algún nodo? (por ej: perdió mo
 ---
 ## Protocolo de Comunicación
 Cada actor:
-- Tiene una dirección (Addr<T>) que permite enviarle mensajes.
+- Tiene una dirección (Addr< T>) que permite enviarle mensajes.
 - Procesa un mensaje a la vez, asegurando exclusión mutua implícita. (Mail box)
 - Puede enviar mensajes a otros actores usando sus direcciones.
 - Se comunican de manera asíncrona (no bloqueante).
