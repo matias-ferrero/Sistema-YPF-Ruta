@@ -13,7 +13,7 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
     - [Estación de Servicio](#estación-de-servicio)
     - [Surtidor](#surtidor)
     - [Administrador Regional](#administrador-regional)
-    - [Gasto](#Gasto)
+    - [Gasto](#gasto)
 - [Casos de Interes](#casos-de-interes)
 - [Protocolo de Comunicación](#protocolo-de-comunicación)
 
@@ -42,11 +42,11 @@ struct AdminEmpresa {
     asociados: HashMap<id, Addr<TarjetaRuta>>
 }
 ```
-**Mensajes:**
-- chequear_saldo_total() 
+**Mensajes (hacia EmpresaHandler):**
+- pedir_saldo_total() 
 - cargar_saldo(monto)
-- chequear_Vehículo(address)
-- establecer_saldo_vehículo(address)
+- chequear_limite_tarjeta(id_tarjeta)
+- establecer_saldo_vehículo(enum, id, monto)
 
 ---
 ### Empresa Handler
@@ -57,34 +57,44 @@ Este es nuestra interfaz que va guardar la información de la empresa, tenemos d
 ```rust
 struct EmpresaHandler {
     nombre: String,
-    asociados: HashMap<id, Addr<TarjetaRuta>>
-    empresa: Addr<Empresa>,
+    asociados: HashMap<id, Addr<TarjetaRuta>>,
     saldo_cuenta: f64,  // min = 0
     gastos: Queue<Gasto>,
     admin_empresas: HashMap<id, Addr<AdminEmpresa>>
 }
 ```
-**Mensajes:**
-- pagar_fin_de_mes() // hasta llegar a 0 el saldo o antes
-- reportar_problema_límite(deuda) // saldo llegó a 0
-- recibir_gastos() // no disminuye mi límite // hasta fin de mes no se procesan, solo se encolan
+**Mensajes (hacia AdminEmpresa):**
+- reportar_gasto_mensual(deuda)
+- mandar_saldo_total()
+- mandar_saldo_tarjeta()
+- avisar_de_correcta_carga_saldo()
+- avisar_de_correcto_establecimiento_saldo()
+
+
+**Mensajes (hacia AdminRegional):**
+- avisar_nuevo_handler()
+- avisar_correcto_registro()
+
+**Mensaje (hacia TarjetaRuta):**
+- mandar_saldo_tarjeta()
 
 ---
 ### Administrador Regional
 **Finalidad:**
-El administrador regional recibe los gastos de las estaciones de servicios y se los manda a sus respectivos "nodo empresa", es decir a cada EmpresaHandler correspondiente (Puede ser por chunks o de forma individual, para minimizar mensajes en la red, se enviarán por chunks). La direccion de la empresa va a aparecer en el pago (tarjeta tiene address)
+El administrador regional recibe los gastos de las estaciones de servicios y se los manda a sus respectivos "nodo empresa", es decir a cada EmpresaHandler correspondiente (Puede ser por chunks o de forma individual, para minimizar mensajes en la red, podría ser por chunks). La direccion de la empresa va a aparecer en el pago (tarjeta tiene address)
 
 **Estado Interno:**
 ```rust
 struct AdminRegional {
     pagos_sin_procesar:Queue<TarjetaRuta>
-
 }
 ```
 
-**Mensajes:**
+**Mensaje (hacia EmpresaHandler):**
 - mandar_empresa_pago()
 
+**Mensaje (hacia EstacionDeServicio):**
+- avisar_de_correcto_registro()
 ---
 ### Estación de Servicio
 **Finalidad:**
@@ -98,16 +108,18 @@ struct EstacionDeServicio { // realmente es un Surtidor (Lider)
     admin_regional: Addr<AdminRegional>
 }
 ```
-
-**Mensajes:**
+**Mensaje (hacia AdminRegional):**
 - mandar_a_admin_pago()
-- buscar_nuevo_admin_regional()
-- asignar_surtidor() → Addr< Surtidor>
+
+**Mensajes (hacia Surtidor):**
+- avisar_de_correcto_registro()
+- procesar_pago(codigo_operacion, id_empresa, id_tarjeta, litros, limite, address_tarjeta)
+
 
 ---
 ### Surtidor
 **Finalidad:**
-Sera la entidad encargada de satisfacers los pedidos de cargar de los vehículos. Como tomamos la convención de la elección de un líder, será éste quien vaya delegando los pedidos recibidos hacia el resto.
+Sera la entidad encargada de satisfacers los pedidos de cargar de los vehículos. Como tomamos la convención de la elección de un líder, será éste quien vaya delegando los pedidos recibidos hacia el resto de los surtidores. Por ende, solo se encargarán de satisfacer esos pedidos delegados. Y en caso de caerse de la red el lider, se convocará a una elección.
 
 **Estado Interno:**
 ```rust
@@ -118,29 +130,30 @@ struct Surtidor {
 }
 ```
 
-**Mensajes:**
-- registrar_pago(Addr< TarjetaRuta>, Gasto) --> Gasto 
-- es_autorizado_el_pago(Addr< TarjetaRuta>, Gasto) --> bool
+**Mensaje (hacia EstacionDeServicio (Surtidor Lider)):**
+- registrar_pago(codigo_operacion, id_empresa, id_tarjeta, gasto, fecha) 
+
+**Mensaje (hacia otro Surtidor):**
+- seleccionar_estacion_de_servicio()
 
 ---
 ### Tarjeta Ruta
 **Finalidad:**
 Cada vehículo va a tener su tarjeta ruta, el cual su límite puede estar establecido por el administrador de la empresa o sin límite. Este limite va ser chequeado por EstacionDeServicio (Surtidor Lider) y en caso de no tener el saldo suficiente para hacer la transaccion se lo rechazará y no se registrará ese gasto. 
-Observación: Gastos Históricos es un vector/queue de Gasto, que va guardar la informacion de sus ultimos 5 años y anualmente se limpiará (bounded)
 
 **Estado Interno:**
 ```rust
 struct TarjetaRuta {
     id_tarjeta: u32,
-    empresa: Addr<EmpresaHandler>,
-    gastos_historicos: Queue<Gasto>
+    empresa: Addr<EmpresaHandler>
 }
 ```
 
-**Mensajes:**
-- llegar_a_estacion_de_servicio(enum) → Addr< Surtidor> // surtidor libre
-- cargar_nafta(Addr< Surtidor>, request(litros, limite)) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
-TODO/WIP: de dónde la tarjeta saca el enum de la estación de servicios 
+**Mensaje (hacia EmpresaHandler):**
+- iniciar_operacion()
+
+**Mensaje (hacia EstacionDeServicio (Surtidor Lider)):**
+- cargar_nafta(codigo_operacion, id_empresa, id_tarjeta, litros, limite) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
 
 ---
 ### Gasto
@@ -161,10 +174,9 @@ Que sucede en cada caso al sufrir una caída de algún nodo? (por ej: perdió mo
 1. Tarjeta 👍
 
 2. Surtidor 👍
-    1. Líder se hace cargo de surtidor caído 
-    2. Tarjeta va a pedir asignar_surtidor
-    3. Lider : che estás libre? (timeout) → va a preguntarle a otro
-    4. Un surtidor libre → se returnará su address a la tarjeta
+    1. Tarjeta va a pedir cargar_nafta()
+    2. Surtidor Lider : che estás libre? (ocurre timeout) → va a preguntarle a otro
+    3. Encuentra surtidor libre → le da el address de la tarjeta y le delega el pedido
 
 3. Estación si se cae: (Surtidor Líder)
     1. Surtidor líder es reemplazado. Algoritmo centralizado, elección de líder con bully o ring.
@@ -192,3 +204,6 @@ Cada actor:
 - Puede enviar mensajes a otros actores usando sus direcciones.
 - Se comunican de manera asíncrona (no bloqueante).
 - Comunicación via TCP para nodos distribuidos (por ej: entre estaciones/regionales), salvo los surtidores que será UDP (para la elección de bully y demás)
+
+**Observación:**
+Estamos investigando crates que implementen el protocolo QUIC para lograr un buen trade off entre performance y la Reliability de los paquetes en la red. Además, que no se establezca una conexión entre Surtidores nos hará la implementación un poco más elegante ya que si utilizaramos TCP aquí, todos los Surtidores deberían estar conectados entre sí (lo cual pensamos que no es lo más escalable).
