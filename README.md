@@ -36,6 +36,11 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
 ![Diagrama de actores](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/DiagActores.png)
 *Figura: Diagrama de actores.*
 
+![Diagrama de entidades](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/Diagramadeentidadesprincipales.png)
+*Figura: Diagrama de entidades.*
+
+
+
 ### Administrador de Empresa
 **Finalidad:**
 Su rol es ser el intermediario entre nuestro sistema y la empresa. Este va establecer los límites de la tarjeta de cada trabajador, el límite total de la tarjeta de la empresa y el que va poder estar al tanto de sus cuentas.
