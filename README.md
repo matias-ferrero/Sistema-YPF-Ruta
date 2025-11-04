@@ -33,7 +33,7 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
 
 ## Actores (y Entidades)
 
-![Diagrama de actores](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/DiagActores.png)
+![Diagrama de actores](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/DiagActores.png)
 *Figura: Diagrama de actores.*
 
 ### Administrador de Empresa
@@ -54,7 +54,7 @@ struct AdminEmpresa {
 - establecer_saldo_vehículo(id, monto)
 - visualizar_gastos()
 
-![Flujo Administrador de Empresa](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/FlujoAdministradorEmpresa.png)
+![Flujo Administrador de Empresa](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/FlujoAdministradorEmpresa.png)
 *Figura: Diagrama de flujo del Administrador de Empresa.*
 
 
@@ -88,7 +88,7 @@ struct EmpresaHandler {
 **Mensaje (hacia TarjetaRuta):**
 - mandar_saldo_tarjeta()
 
-![Flujo Empresa Handler](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/FlujoInicializacionEmpresaHandler.png)
+![Flujo Empresa Handler](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/FlujoInicializacionEmpresaHandler.png)
 *Figura: Diagrama de flujo del Empresa Handler.*
 
 
@@ -170,7 +170,7 @@ struct TarjetaRuta {
 - cargar_nafta(codigo_operacion, id_empresa, id_tarjeta, litros, limite) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
 
 
-![Diagrama del flujo Vehiculo](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/FlujoVehiculo.png)
+![Diagrama del flujo Vehiculo](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/FlujoVehiculo.png)
 *Figura: Diagrama del flujo Vehiculo.*
 
 ---
@@ -185,7 +185,7 @@ struct Gasto {
 }
 ```
 
-![Diagrama de Flujo Registro Gasto](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/FlujoRegistroGasto.png)
+![Diagrama de Flujo Registro Gasto](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/FlujoRegistroGasto.png)
 *Figura: Diagrama de Flujo Registro Gasto.*
 
 
@@ -271,10 +271,10 @@ Estamos investigando crates que implementen el protocolo QUIC para lograr un bue
 
 En esta sección se muestran los diagramas que ilustran la organización de hilos y procesos en los distintos componentes del sistema y el flujo de inicialización del servidor. 
 
-![Diagrama de threads y procesos](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/DiagThreads.png)
+![Diagrama de threads y procesos](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/DiagThreads.png)
 *Figura: Diagrama de threads y procesos.*
 
-![Diagrama de flujo de inicializacion](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/FlujoInicializacion.png)
+![Diagrama de flujo de inicializacion](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/FlujoInicializacion.png)
 *Figura: Diagrama de flujo de inicializacion del server.*
 
 
@@ -285,6 +285,6 @@ Reducir overhead de conexión/handshake y número de operaciones de I/O.
 Propuesta (básica):
 Agrupar pagos en bloques (chunks) antes de enviarlos desde Estación de servicios al Administrador Regional  y hacia el EmpresaHandler.
 
-![Diagrama del flujo Mejora](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/tree/dev-branch/diagramasdiagramas/diagramas/mejoras.png)
+![Diagrama del flujo Mejora](https://github.com/concurrentes-fiuba/2025-2c-tp-grupal-rayondelacabeza/blob/dev-branch/diagramas/mejoras.png)
 
 *Figura: Diagrama del flujo de gastos con chunks.*
