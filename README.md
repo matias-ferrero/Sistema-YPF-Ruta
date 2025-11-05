@@ -237,6 +237,11 @@ struct Gasto {
 *Figura: Diagrama de Flujo Registro Gasto.*
 
 ---
+<img src="./docs/diagramas/FlujoRegistroEstacionSinWifi.png">
+
+*Figura: Diagrama de Flujo Registro Gasto cuando Estacion de Servicio esta desconectada.*
+
+---
 ## Casos de Interés
 
 A continuación se describen los comportamientos esperados y las medidas de tolerancia a fallos propuestas ante la caída momentánea de distintos nodos del sistema. Para cada caso se indica el efecto observable, las acciones automáticas esperadas y recomendaciones de diseño para minimizar la pérdida de servicio o datos.
