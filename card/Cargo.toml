@@ -1,0 +1,10 @@
+[package]
+name = "card"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+company = { path = "../company" }
+terminal = { path = "../terminal" }
+actix = "0.12"
+actix-rt = "2.8"
