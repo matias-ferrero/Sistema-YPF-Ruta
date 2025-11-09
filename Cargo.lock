@@ -170,6 +170,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gas_pump"
+version = "0.1.0"
+dependencies = [
+ "actix 0.13.5",
+ "actix-rt",
+]
+
+[[package]]
 name = "instant"
 version = "0.1.13"
 source = "registry+https://github.com/rust-lang/crates.io-index"

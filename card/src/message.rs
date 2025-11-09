@@ -26,11 +26,3 @@ impl Message for CompanyHandlerMessage {
 impl Message for TerminalYPFMessage {
     type Result = ();
 }
-
-pub struct ChangeLimitMessage {
-    pub new_limit: u32,
-}
-
-impl actix::Message for ChangeLimitMessage {
-    type Result = ();
-}

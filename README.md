@@ -1,6 +1,6 @@
 # 2025-2c-tp-grupal-rayondelacabeza
 
-To run card
+# card
 
 ```
 cargo run --package card --bin card arg1 arg2
@@ -13,3 +13,9 @@ cargo run --package card --bin card arg1 arg2
 TODO:
 
 -   Hardcodeado las address de terminal y company_address
+
+# surtidor
+
+```
+cargo run --package gas_pump -- <id>
+```
