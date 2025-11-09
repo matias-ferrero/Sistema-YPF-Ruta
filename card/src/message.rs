@@ -1,12 +1,7 @@
 use actix::Message;
+use serde::{Deserialize, Serialize};
 
-#[derive(Debug)]
-// Message to CompanyHandler
-pub enum CompanyHandlerMessage {
-    IniciarOperacion,
-}
-
-// Message to TerminalYPF
+#[derive(Serialize, Deserialize)]
 pub enum TerminalYPFMessage {
     CargarNafta {
         codigo_operacion: u32,

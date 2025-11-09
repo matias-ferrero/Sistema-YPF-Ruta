@@ -1,4 +1,4 @@
-use crate::messages::ProcessPayment;
+use crate::messages::{ProcessPayment, TerminalYPFMessage};
 use actix::{Actor, Addr, Context, Handler};
 use gas_pump::pump::Pump;
 use std::collections::VecDeque;
@@ -34,15 +34,37 @@ impl YPFTerminal {
             match stream {
                 Ok(mut stream) => {
                     println!("New connection: {}", stream.peer_addr().unwrap());
-                    let mut buffer = [0; 512];
-                    stream.read(&mut buffer).unwrap();
+                    let mut buffer = Vec::new();
+                    stream.read_to_end(&mut buffer).unwrap();
 
-                    let response = b"5000"; //TODO LOGIC
-                    stream.write_all(response).unwrap();
+                    let message: TerminalYPFMessage =
+                        match serde_json::from_str(&String::from_utf8_lossy(&buffer)) {
+                            Ok(msg) => msg,
+                            Err(e) => {
+                                eprintln!("Failed to deserialize JSON message: {}", e);
+                                continue;
+                            }
+                        };
+
+                    match message {
+                        TerminalYPFMessage::CargarNafta {
+                            codigo_operacion,
+                            id_empresa,
+                            id_tarjeta,
+                            litros,
+                            limite,
+                        } => {
+                            println!(
+                                "Received CargarNafta: codigo_operacion={}, id_empresa={}, id_tarjeta={}, litros={}, limite={}",
+                                codigo_operacion, id_empresa, id_tarjeta, litros, limite
+                            );
+
+                            let response = b"Message received";
+                            stream.write_all(response).unwrap();
+                        }
+                    }
                 }
-                Err(e) => {
-                    eprintln!("Failed to accept connection: {}", e);
-                }
+                Err(e) => eprintln!("Failed to accept connection: {}", e),
             }
         }
     }

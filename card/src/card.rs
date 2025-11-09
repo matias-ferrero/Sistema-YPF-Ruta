@@ -42,21 +42,10 @@ impl Handler<TerminalYPFMessage> for Card {
             Ok(mut stream) => {
                 println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
 
-                match msg {
-                    TerminalYPFMessage::CargarNafta {
-                        litros,
-                        codigo_operacion,
-                        id_empresa,
-                        id_tarjeta,
-                        limite,
-                    } => {
-                        // Construct the message to send
-                        let message = format!(
-                            "CargarNafta:{}:{}:{}:{}:{}",
-                            litros, codigo_operacion, id_empresa, id_tarjeta, limite
-                        );
-                        if let Err(e) = stream.write_all(message.as_bytes()) {
-                            println!("Failed to send message: {}", e);
+                match serde_json::to_string(&msg) {
+                    Ok(serialized) => {
+                        if let Err(e) = stream.write_all(serialized.as_bytes()) {
+                            println!("Failed to send serialized message: {}", e);
                             return;
                         }
 
@@ -71,6 +60,9 @@ impl Handler<TerminalYPFMessage> for Card {
                                 println!("Failed to read response: {}", e);
                             }
                         }
+                    }
+                    Err(e) => {
+                        println!("Failed to serialize message: {}", e);
                     }
                 }
             }
