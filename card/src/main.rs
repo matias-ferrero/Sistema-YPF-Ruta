@@ -1,4 +1,6 @@
+use crate::message::SendMessageToCompany;
 use actix::Actor;
+use common::constants::ADRESS_COMPANY;
 use std::env;
 use std::io::{self, Write};
 
@@ -6,7 +8,7 @@ use std::io::{self, Write};
 mod card;
 mod message;
 use card::Card;
-use message::{CompanyHandlerMessage, TerminalYPFMessage};
+use message::TerminalYPFMessage;
 
 #[actix_rt::main]
 async fn main() {
@@ -20,8 +22,8 @@ async fn main() {
     let id_tarjeta: u32 = args[2].parse().expect("ID Tarjeta must be a number");
 
     // Start the Card actor
-    let additional_arg1 = "default_value1"; // TODO replace with actual addres
-    let additional_arg2 = "default_value2"; //TODO replace with actual addres
+    let additional_arg1 = ADRESS_COMPANY; // TODO replace with actual addres
+    let additional_arg2 = ADRESS_COMPANY; //TODO replace with actual addres
     let card = Card::new(
         id_tarjeta,
         id_empresa,
@@ -31,18 +33,21 @@ async fn main() {
     .start();
     println!("Card actor started.");
 
-    let new_limit: u32 = match card.send(CompanyHandlerMessage::IniciarOperacion {}).await {
-        Ok(response) => {
-            let limit = 5000; // Example limit, replace with actual logic to get limit
-            println!(
-                "Limit received from CompanyHandler: {}. Response: {:?}",
-                limit, response
-            );
+    let new_limit: u32 = match card.send(SendMessageToCompany).await {
+        Ok(Ok(limit)) => {
+            println!("Limit received from CompanyHandler: {}", limit);
             limit
+        }
+        Ok(Err(error)) => {
+            println!(
+                "Failed to get limit from CompanyHandler: {}. Using default limit of 5000.",
+                error
+            );
+            5000
         }
         Err(error) => {
             println!(
-                "Failed to get limit from CompanyHandler: {:?}. Using default limit of 5000.",
+                "Failed to send message to Card actor: {}. Using default limit of 5000.",
                 error
             );
             5000

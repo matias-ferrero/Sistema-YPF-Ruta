@@ -8,3 +8,4 @@ path = "src/lib.rs"
 
 [dependencies]
 actix = "0.13.5"
+common = { path = "../common" }

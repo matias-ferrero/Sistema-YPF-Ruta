@@ -17,9 +17,10 @@ pub enum TerminalYPFMessage {
     },
 }
 
-// Implement the Message trait for CompanyHandlerMessage
-impl Message for CompanyHandlerMessage {
-    type Result = ();
+pub struct SendMessageToCompany;
+
+impl Message for SendMessageToCompany {
+    type Result = Result<u32, String>; // The result type returned by the handler
 }
 
 // Implement the Message trait for TerminalYPFMessage
