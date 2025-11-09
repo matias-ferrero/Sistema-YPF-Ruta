@@ -1,6 +1,9 @@
-use crate::message::{NotifyAvailability, SelectServiceStation, Start};
-use actix::{Actor, Addr, Context, Handler};
-use std::collections::VecDeque;
+use crate::message::{NotifyAvailability, ProcessPayment, SelectServiceStation, Start};
+use actix::{Actor, Addr, AsyncContext, Context, Handler};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+};
 
 pub struct LoadRequest {
     pub operation_code: u32,
@@ -18,18 +21,20 @@ pub struct Expense {
 }
 
 pub struct Pump {
-    pub pumps: VecDeque<Addr<Pump>>,
+    pub pumps: Arc<Mutex<Vec<Addr<Pump>>>>, // cuidado MUtex
     pub request_mailbox: VecDeque<LoadRequest>,
     pub buffered_expenses: VecDeque<Expense>,
-    //TODO admin regional
-}
+    pub is_leader: bool, // Flag to indicate if this pump is the leader
 
+                         //TODO admin regional
+}
 impl Pump {
-    pub fn new() -> Self {
+    pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>) -> Self {
         Self {
-            pumps: VecDeque::new(),
+            pumps,
             request_mailbox: VecDeque::new(),
             buffered_expenses: VecDeque::new(),
+            is_leader: false, // Default to false; logic for leader assignment can be added
         }
     }
 }
@@ -41,7 +46,6 @@ impl Actor for Pump {
 impl Handler<SelectServiceStation> for Pump {
     type Result = Option<Addr<Pump>>;
 
-    //TODO
     fn handle(&mut self, _msg: SelectServiceStation, _ctx: &mut Self::Context) -> Self::Result {
         None
     }
@@ -58,7 +62,41 @@ impl Handler<NotifyAvailability> for Pump {
 impl Handler<Start> for Pump {
     type Result = ();
 
-    fn handle(&mut self, _msg: Start, _ctx: &mut Self::Context) {
+    fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
         println!("Pump actor started.");
+
+        // Add this pump's address to the shared list
+        let addr = ctx.address();
+        let mut pumps = self.pumps.lock().unwrap();
+        pumps.push(addr);
+
+        println!(
+            "Pump added to the shared list. Total pumps: {}",
+            pumps.len()
+        );
+    }
+}
+// Implement the Handler trait for ProcessPayment
+impl Handler<ProcessPayment> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: ProcessPayment, _ctx: &mut Self::Context) {
+        println!(
+            "Processing payment: Operation {}, Company {}, Card {}, Liters {}, Limit {}, Address {}",
+            msg.operation_code,
+            msg.company_id,
+            msg.card_id,
+            msg.liters,
+            msg.limit,
+            msg.card_address
+        );
+
+        // Example logic: Add the payment to the buffered expenses
+        self.buffered_expenses.push_back(Expense {
+            card_id: msg.card_id,
+            company_id: msg.company_id,
+            total: msg.liters as f64, // Example: Use liters as the total expense
+            date: "2025-11-08".to_string(), // Example date, replace with actual logic
+        });
     }
 }

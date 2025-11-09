@@ -1,7 +1,10 @@
-use crate::message::{NotifyAvailability, Start};
+use crate::message::Start;
 use crate::pump::Pump;
 use actix::{Actor, Addr};
-use std::{env, process};
+use std::{
+    env, process,
+    sync::{Arc, Mutex, RwLock},
+};
 
 pub mod message;
 pub mod pump;
@@ -23,21 +26,29 @@ fn parse_args() -> u32 {
     }
 }
 
-async fn run(pump: Addr<Pump>) {
-    // Start the Pump actor
-    pump.send(Start).await.unwrap();
-
-    // Notify availability
-    //pump.send(NotifyAvailability).await.unwrap();
-}
-
+//TODO Check better ways to do the vector of adress
 #[actix_rt::main]
 async fn main() {
+    // Parse arguments
     let id = parse_args();
+    println!("Starting pumps with ID: {}", id);
 
-    println!("Starting Pump with ID: {}", id);
+    // Create a shared list of pumps
+    let shared_pumps = Arc::new(Mutex::new(Vec::new()));
 
-    let pump = Pump::new().start();
+    // Start 10 Pump actors
+    const NUM_PUMPS: usize = 10;
+    for i in 0..NUM_PUMPS {
+        let pump = Pump::new(shared_pumps.clone()).start();
+        if let Err(e) = pump.send(Start).await {
+            eprintln!("Failed to send Start message to pump {}: {:?}", i + 1, e);
+        }
+    }
 
-    run(pump).await;
+    // Print all pump addresses
+    let pumps = shared_pumps.lock().unwrap();
+    println!("All running pumps:");
+    for (i, pump) in pumps.iter().enumerate() {
+        println!("Pump {}: {:?}", i + 1, pump);
+    }
 }

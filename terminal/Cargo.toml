@@ -3,5 +3,10 @@ name = "terminal"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+path = "src/lib.rs"
+
 [dependencies]
 actix = "0.13.5"
+actix-rt = "2.11.0"
+gas_pump = { path = "../gas_pump" }
