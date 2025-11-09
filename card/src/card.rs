@@ -38,19 +38,44 @@ impl Handler<TerminalYPFMessage> for Card {
     type Result = ();
 
     fn handle(&mut self, msg: TerminalYPFMessage, _ctx: &mut Self::Context) {
-        match msg {
-            TerminalYPFMessage::CargarNafta {
-                litros,
-                codigo_operacion,
-                id_empresa,
-                id_tarjeta,
-                limite,
-            } => {
-                println!(
-                    "Processing CargarNafta with {} litros, codigo_operacion: {}, id_empresa: {}, id_tarjeta: {}, limite: {}",
-                    litros, codigo_operacion, id_empresa, id_tarjeta, limite
-                );
-                // TODO logic
+        match TcpStream::connect(&self.terminal_ypf_address) {
+            Ok(mut stream) => {
+                println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
+
+                match msg {
+                    TerminalYPFMessage::CargarNafta {
+                        litros,
+                        codigo_operacion,
+                        id_empresa,
+                        id_tarjeta,
+                        limite,
+                    } => {
+                        // Construct the message to send
+                        let message = format!(
+                            "CargarNafta:{}:{}:{}:{}:{}",
+                            litros, codigo_operacion, id_empresa, id_tarjeta, limite
+                        );
+                        if let Err(e) = stream.write_all(message.as_bytes()) {
+                            println!("Failed to send message: {}", e);
+                            return;
+                        }
+
+                        // Read the response
+                        let mut buffer = [0; 512];
+                        match stream.read(&mut buffer) {
+                            Ok(bytes_read) => {
+                                let response = String::from_utf8_lossy(&buffer[..bytes_read]);
+                                println!("Received response: {}", response);
+                            }
+                            Err(e) => {
+                                println!("Failed to read response: {}", e);
+                            }
+                        }
+                    }
+                }
+            }
+            Err(e) => {
+                println!("Failed to connect to TerminalYPF: {}", e);
             }
         }
     }

@@ -25,3 +25,9 @@ cargo run --package gas_pump -- <id>
 ```
 cargo run --package company
 ```
+
+# terminal
+
+```
+cargo run --package terminal
+```

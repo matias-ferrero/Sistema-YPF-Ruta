@@ -10,3 +10,4 @@ path = "src/lib.rs"
 actix = "0.13.5"
 actix-rt = "2.11.0"
 gas_pump = { path = "../gas_pump" }
+common = { path = "../common" }

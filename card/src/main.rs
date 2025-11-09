@@ -1,6 +1,7 @@
 use crate::message::SendMessageToCompany;
 use actix::Actor;
 use common::constants::ADRESS_COMPANY;
+use common::constants::ADRESS_TERMINAL;
 use std::env;
 use std::io::{self, Write};
 
@@ -23,7 +24,7 @@ async fn main() {
 
     // Start the Card actor
     let additional_arg1 = ADRESS_COMPANY; // TODO replace with actual addres
-    let additional_arg2 = ADRESS_COMPANY; //TODO replace with actual addres
+    let additional_arg2 = ADRESS_TERMINAL; //TODO replace with actual addres
     let card = Card::new(
         id_tarjeta,
         id_empresa,
@@ -33,30 +34,30 @@ async fn main() {
     .start();
     println!("Card actor started.");
 
-    let new_limit: u32 = match card.send(SendMessageToCompany).await {
-        Ok(Ok(limit)) => {
-            println!("Limit received from CompanyHandler: {}", limit);
-            limit
-        }
-        Ok(Err(error)) => {
-            println!(
-                "Failed to get limit from CompanyHandler: {}. Using default limit of 5000.",
-                error
-            );
-            5000
-        }
-        Err(error) => {
-            println!(
-                "Failed to send message to Card actor: {}. Using default limit of 5000.",
-                error
-            );
-            5000
-        }
-    };
-
-    println!("Limite recibido: {:?}", new_limit);
-
     loop {
+        let new_limit: u32 = match card.send(SendMessageToCompany).await {
+            Ok(Ok(limit)) => {
+                println!("Limit received from CompanyHandler: {}", limit);
+                limit
+            }
+            Ok(Err(error)) => {
+                println!(
+                    "Failed to get limit from CompanyHandler: {}. Using default limit of 5000.",
+                    error
+                );
+                5000
+            }
+            Err(error) => {
+                println!(
+                    "Failed to send message to Card actor: {}. Using default limit of 5000.",
+                    error
+                );
+                5000
+            }
+        };
+
+        println!("Limite recibido: {:?}", new_limit);
+
         print!("Enter litros: ");
         io::stdout().flush().unwrap();
         let mut litros = String::new();
@@ -72,7 +73,7 @@ async fn main() {
             }
         };
 
-        // Send a message to the Card actor
+        // Send a message to the TerminalYPF actor
         card.do_send(TerminalYPFMessage::CargarNafta {
             id_empresa: id_empresa as u32,
             codigo_operacion: 123, // Replace with actual operation code
@@ -80,5 +81,6 @@ async fn main() {
             limite: new_limit,
             litros,
         });
+        //quisiera quedarme esperando a mj del surtidor con el gasto
     }
 }

@@ -372,6 +372,7 @@ version = "0.1.0"
 dependencies = [
  "actix 0.13.5",
  "actix-rt",
+ "common",
  "gas_pump",
 ]
 

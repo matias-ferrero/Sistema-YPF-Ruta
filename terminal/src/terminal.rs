@@ -2,6 +2,8 @@ use crate::messages::ProcessPayment;
 use actix::{Actor, Addr, Context, Handler};
 use gas_pump::pump::Pump;
 use std::collections::VecDeque;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 
 pub struct LoadRequest {
     pub operation_code: u32,
@@ -22,6 +24,26 @@ impl YPFTerminal {
         Self {
             pumps: VecDeque::new(),
             pending_clients: VecDeque::new(),
+        }
+    }
+    pub fn start_listener(address: &str) {
+        let listener = TcpListener::bind(address).expect("Failed to bind TCP listener");
+        println!("YPFTerminal listening on {}", address);
+
+        for stream in listener.incoming() {
+            match stream {
+                Ok(mut stream) => {
+                    println!("New connection: {}", stream.peer_addr().unwrap());
+                    let mut buffer = [0; 512];
+                    stream.read(&mut buffer).unwrap();
+
+                    let response = b"5000"; //TODO LOGIC
+                    stream.write_all(response).unwrap();
+                }
+                Err(e) => {
+                    eprintln!("Failed to accept connection: {}", e);
+                }
+            }
         }
     }
 }
