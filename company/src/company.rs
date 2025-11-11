@@ -5,17 +5,18 @@ use std::net::{TcpListener, TcpStream};
 pub struct CompanyHandler;
 
 impl Actor for CompanyHandler {
-    type Context = actix::Context<Self>;
+    type Context = Context<Self>;
 }
 
 impl CompanyHandler {
     #[allow(dead_code)]
-    pub fn start_default() -> actix::Addr<Self> {
-        Self.start()
+    pub fn new() -> Self {
+        Self {}
     }
+
     #[allow(dead_code)]
-    pub fn start_listener(address: &str) {
-        let listener = TcpListener::bind(address).expect("Failed to bind TCP listener");
+    pub fn start_listener(&self, address: &str) {
+        let listener = TcpListener::bind(address).expect("Could not bind to address");
         println!("CompanyHandler listening on {}", address);
 
         for stream in listener.incoming() {

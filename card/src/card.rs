@@ -1,5 +1,5 @@
-use crate::message::{SendMessageToCompany, TerminalYPFMessage};
 use actix::{Actor, Context, Handler};
+use common::message::{SendMessageToCompany, TerminalYPFMessage};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -7,29 +7,30 @@ use std::{
 
 #[allow(dead_code)]
 pub struct Card {
-    card_id: u32,
     company_id: u32,
-    company_address: String, // replace Addr<CompanyHandler> with a TCP address
+    card_id: u32,
+    company_address: String,      // replace Addr<CompanyHandler> with a TCP address
     terminal_ypf_address: String, // replace Addr<TerminalYPF> with a TCP address
     tcp_connection: Option<TcpStream>, // Add an optional TCP connection
 }
+
 impl Card {
     pub fn new(
-        card_id: u32,
         company_id: u32,
+        card_id: u32,
         company_address: String,
         terminal_ypf_address: String,
     ) -> Self {
         Self {
-            card_id,
             company_id,
+            card_id,
             company_address,
             terminal_ypf_address,
-            tcp_connection: None, // Initialize the optional TCP connection as None
+            tcp_connection: None,
         }
     }
 }
-// Implement the Actor trait for Card
+
 impl Actor for Card {
     type Context = Context<Self>;
 }
@@ -37,38 +38,34 @@ impl Actor for Card {
 impl Handler<TerminalYPFMessage> for Card {
     type Result = ();
 
-    fn handle(&mut self, msg: TerminalYPFMessage, _ctx: &mut Self::Context) {
-        match TcpStream::connect(&self.terminal_ypf_address) {
-            Ok(mut stream) => {
-                println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
+    fn handle(&mut self, msg: TerminalYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
+        if let Ok(mut stream) = TcpStream::connect(&self.terminal_ypf_address) {
+            println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
 
-                match serde_json::to_string(&msg) {
-                    Ok(serialized) => {
-                        if let Err(e) = stream.write_all(serialized.as_bytes()) {
-                            println!("Failed to send serialized message: {}", e);
-                            return;
-                        }
+            if let Ok(serialized) = serde_json::to_string(&msg) {
+                if let Err(e) = stream.write_all(serialized.as_bytes()) {
+                    println!("Failed to send serialized message: {}", e);
+                    return ();
+                }
 
-                        // Read the response
-                        let mut buffer = [0; 512];
-                        match stream.read(&mut buffer) {
-                            Ok(bytes_read) => {
-                                let response = String::from_utf8_lossy(&buffer[..bytes_read]);
-                                println!("Received response: {}", response);
-                            }
-                            Err(e) => {
-                                println!("Failed to read response: {}", e);
-                            }
-                        }
+                let mut buffer = [0; 512];
+                match stream.read(&mut buffer) {
+                    Ok(bytes_read) => {
+                        let response = String::from_utf8_lossy(&buffer[..bytes_read]);
+                        println!("Received response: {}", response);
                     }
                     Err(e) => {
-                        println!("Failed to serialize message: {}", e);
+                        println!("Failed to read response: {}", e);
                     }
                 }
+            } else {
+                println!("Failed to serialize message to TerminalYPF");
             }
-            Err(e) => {
-                println!("Failed to connect to TerminalYPF: {}", e);
-            }
+        } else {
+            println!(
+                "Failed to connect to TerminalYPF: {}",
+                self.terminal_ypf_address
+            );
         }
     }
 }
@@ -76,27 +73,31 @@ impl Handler<TerminalYPFMessage> for Card {
 impl Handler<SendMessageToCompany> for Card {
     type Result = Result<u32, String>;
 
-    fn handle(&mut self, _msg: SendMessageToCompany, _ctx: &mut Context<Self>) -> Self::Result {
-        match TcpStream::connect(&self.company_address) {
-            Ok(mut stream) => {
-                println!("Connected to CompanyHandler at {}", self.company_address);
+    fn handle(&mut self, msg: SendMessageToCompany, _ctx: &mut Context<Self>) -> Self::Result {
+        let mut stream = TcpStream::connect(&self.company_address)
+            .map_err(|e| format!("Failed to connect to CompanyHandler: {}", e))?;
 
-                // Send a message to the CompanyHandler
-                let message = b"IniciarOperacion";
-                stream.write_all(message).map_err(|e| e.to_string())?;
+        println!("Connected to CompanyHandler at {}", self.company_address);
 
-                // Read the response
-                let mut buffer = [0; 512];
-                let bytes_read = stream.read(&mut buffer).map_err(|e| e.to_string())?;
-                let response = String::from_utf8_lossy(&buffer[..bytes_read]);
+        // Serialize and send the message
+        let serialized = serde_json::to_string(&msg)
+            .map_err(|e| format!("Failed to serialize message: {}", e))?;
+        stream
+            .write_all(serialized.as_bytes())
+            .map_err(|e| format!("Failed to send serialized message: {}", e))?;
 
-                // Parse the response as an integer
-                response
-                    .trim()
-                    .parse::<u32>()
-                    .map_err(|e| format!("Failed to parse response: {}", e))
-            }
-            Err(e) => Err(format!("Failed to connect to CompanyHandler: {}", e)),
-        }
+        // Read the response as plain text (company currently sends a numeric string)
+        let mut buffer = [0; 512];
+        let bytes_read = stream
+            .read(&mut buffer)
+            .map_err(|e| format!("Failed to read response: {}", e))?;
+        let response_str = String::from_utf8_lossy(&buffer[..bytes_read]);
+
+        let limit: u32 = response_str
+            .trim()
+            .parse()
+            .map_err(|e| format!("Failed to parse response as u32: {}", e))?;
+
+        Ok(limit)
     }
 }

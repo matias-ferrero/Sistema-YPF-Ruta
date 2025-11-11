@@ -1,9 +1,9 @@
-use crate::company::CompanyHandler;
 use common::constants::ADRESS_COMPANY;
 
 mod company;
+use crate::company::CompanyHandler;
+
 fn main() {
-    println!("Hello, world!");
-    let address = ADRESS_COMPANY;
-    CompanyHandler::start_listener(address);
+    let company_handler = CompanyHandler::new();
+    company_handler.start_listener(ADRESS_COMPANY);
 }
