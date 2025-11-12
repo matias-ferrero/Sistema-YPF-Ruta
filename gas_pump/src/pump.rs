@@ -3,6 +3,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Duration,
 };
 
 pub struct LoadRequest {
@@ -34,8 +35,35 @@ impl Pump {
             pumps,
             request_mailbox: VecDeque::new(),
             buffered_expenses: VecDeque::new(),
-            is_leader: false, // Default to false; logic for leader assignment can be added
+            is_leader: false,
         }
+    }
+
+    pub fn run(&self, ctx: &mut Context<Self>) {
+        // Schedule a periodic task every 1 second
+        ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
+            println!("Pump is running and checking for messages...");
+
+            // Process requests in the mailbox
+            if let Some(request) = actor.request_mailbox.pop_front() {
+                println!(
+                    "Processing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
+                    request.operation_code,
+                    request.company_id,
+                    request.card_id,
+                    request.expense,
+                    request.date
+                );
+            }
+
+            // Process buffered expenses
+            if let Some(expense) = actor.buffered_expenses.pop_front() {
+                println!(
+                    "Processing buffered expense: Card {}, Company {}, Total {}, Date {}",
+                    expense.card_id, expense.company_id, expense.total, expense.date
+                );
+            }
+        });
     }
 }
 
@@ -74,6 +102,7 @@ impl Handler<Start> for Pump {
             "Pump added to the shared list. Total pumps: {}",
             pumps.len()
         );
+        self.run(ctx);
     }
 }
 // Implement the Handler trait for ProcessPayment

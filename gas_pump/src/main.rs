@@ -1,9 +1,9 @@
 use crate::message::Start;
 use crate::pump::Pump;
-use actix::{Actor, Addr};
+use actix::Actor;
 use std::{
     env, process,
-    sync::{Arc, Mutex, RwLock},
+    sync::{Arc, Mutex},
 };
 
 pub mod message;
@@ -38,17 +38,13 @@ async fn main() {
 
     // Start 10 Pump actors
     const NUM_PUMPS: usize = 10;
-    for i in 0..NUM_PUMPS {
+    for _ in 0..NUM_PUMPS {
         let pump = Pump::new(shared_pumps.clone()).start();
-        if let Err(e) = pump.send(Start).await {
-            eprintln!("Failed to send Start message to pump {}: {:?}", i + 1, e);
-        }
+        println!("Sending Start message to pump...");
+        let _ = pump.send(Start {}).await;
     }
 
-    // Print all pump addresses
-    let pumps = shared_pumps.lock().unwrap();
-    println!("All running pumps:");
-    for (i, pump) in pumps.iter().enumerate() {
-        println!("Pump {}: {:?}", i + 1, pump);
-    }
+    println!("Actix system running. Press Ctrl+C to stop.");
+    tokio::signal::ctrl_c().await.unwrap();
+    println!("Shutting down Actix system.");
 }
