@@ -35,11 +35,12 @@ async fn main() {
 
     // Create a shared list of pumps
     let shared_pumps = Arc::new(Mutex::new(Vec::new()));
+    let leader_assigned = Arc::new(Mutex::new(false)); // Shared flag for leader assignment
 
     // Start 10 Pump actors
     const NUM_PUMPS: usize = 10;
     for _ in 0..NUM_PUMPS {
-        let pump = Pump::new(shared_pumps.clone()).start();
+        let pump = Pump::new(shared_pumps.clone(), leader_assigned.clone()).start();
         println!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
     }

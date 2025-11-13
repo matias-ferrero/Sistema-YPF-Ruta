@@ -26,20 +26,37 @@ pub struct Pump {
     pub request_mailbox: VecDeque<LoadRequest>,
     pub buffered_expenses: VecDeque<Expense>,
     pub is_leader: bool, // Flag to indicate if this pump is the leader
+    pub leader_assigned: Arc<Mutex<bool>>, // Shared flag to track if a leader is assigned
 
                          //TODO admin regional
 }
 impl Pump {
-    pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>) -> Self {
+    pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>, leader_assigned: Arc<Mutex<bool>>) -> Self {
         Self {
             pumps,
             request_mailbox: VecDeque::new(),
             buffered_expenses: VecDeque::new(),
             is_leader: false,
+            leader_assigned,
+        }
+    }
+
+    pub fn listen_for_card_connection(&self, ctx: &mut Context<Self>) {
+        if self.is_leader {
+            println!("Leader pump is listening for card connections...");
+            ctx.run_interval(Duration::from_secs(2), |actor, _ctx| {
+                println!("Leader pump checking for card connections...");
+            });
         }
     }
 
     pub fn run(&self, ctx: &mut Context<Self>) {
+        if self.is_leader {
+            println!("Pump is running as leader.");
+            self.listen_for_card_connection(ctx);
+        } else {
+            println!("Pump is running as follower.");
+        }
         // Schedule a periodic task every 1 second
         ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
             println!("Pump is running and checking for messages...");
@@ -97,6 +114,14 @@ impl Handler<Start> for Pump {
         let addr = ctx.address();
         let mut pumps = self.pumps.lock().unwrap();
         pumps.push(addr);
+
+        // Assign leader role to the first pump
+        let mut leader_assigned = self.leader_assigned.lock().unwrap();
+        if (!*leader_assigned) {
+            self.is_leader = true;
+            *leader_assigned = true;
+            println!("This pump is the leader.");
+        }
 
         println!(
             "Pump added to the shared list. Total pumps: {}",
