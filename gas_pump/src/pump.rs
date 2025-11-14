@@ -2,7 +2,6 @@ use crate::message::{NotifyAvailability, ProcessPayment, SelectServiceStation, S
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::ADRESS_SERVICE_ESTATION;
 use common::message::{FuelRequest, ServiceStationYPFMessage};
-use serde::Deserialize;
 use std::io::{Read, Write};
 use std::{
     collections::VecDeque,
@@ -25,15 +24,6 @@ pub struct BufferedExpense {
     pub liters: u32,
     pub limit: u32,
     pub card_address: String,
-}
-
-// Temporary struct used to deserialize incoming JSON from the service station
-#[derive(Deserialize)]
-struct RawExpense {
-    company_id: u32,
-    card_id: u32,
-    liters: u32,
-    limit: u32,
 }
 
 pub struct Pump {
@@ -74,72 +64,73 @@ impl Pump {
         let address = address.to_string();
         let pump_addr = pump_addr.clone();
 
-        std::thread::spawn(move || {
-            match Self::connect(&address) {
-                Ok(listener) => {
-                    println!("Leader pump listening on {}", address);
-
-                    for stream in listener.incoming() {
-                        match stream {
-                            Ok(mut stream) => {
-                                let peer_addr = stream
-                                    .peer_addr()
-                                    .map(|p| p.to_string())
-                                    .unwrap_or_else(|_| "unknown".into());
-
-                                println!("New connection from {}", peer_addr);
-
-                                match Self::receive_fuelrequest(&mut stream, &peer_addr) {
-                                    Ok(Some((request, addr))) => {
-                                        println!(
-                                            "Received FuelRequest: card_id={}, liters={} from {}",
-                                            request.card_id, request.liters, addr
-                                        );
-
-                                        // Build actor message
-                                        let msg = ServiceStationYPFMessage::RefuelRequest {
-                                            op_code: 0,
-                                            request,
-                                            card_address: addr.clone(),
-                                        };
-
-                                        // Send to pump actor
-                                        pump_addr.do_send(msg);
-
-                                        // Inform client
-                                        if let Err(e) = Self::send_expense(&mut stream, b"OK") {
-                                            eprintln!("Failed to send OK to {}: {}", addr, e);
-                                        }
-                                    }
-
-                                    Ok(None) => {
-                                        // 0 bytes = closed connection
-                                        eprintln!("Client {} closed the connection", peer_addr);
-                                    }
-
-                                    Err(err_msg) => {
-                                        eprintln!("{}", err_msg);
-                                        let _ = Self::send_expense(&mut stream, b"ERROR_PARSE");
-                                    }
-                                }
-                            }
-
-                            Err(e) => {
-                                eprintln!("Failed to accept connection: {}", e);
-                            }
-                        }
-                    }
-                }
-                Err(e) => {
-                    eprintln!("Could not bind to {}: {}", address, e);
-                }
+        std::thread::spawn(move || match Self::connect(&address) {
+            Ok(listener) => {
+                println!("Leader pump listening on {}", address);
+                Self::accept_loop(listener, pump_addr);
+            }
+            Err(e) => {
+                eprintln!("Could not bind to {}: {}", address, e);
             }
         });
     }
 
-    // connect -> bind a TcpListener to the provided address
     fn connect(address: &str) -> std::io::Result<std::net::TcpListener> {
         std::net::TcpListener::bind(address)
+    }
+    fn accept_loop(listener: std::net::TcpListener, pump_addr: Addr<Pump>) {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(mut stream) => {
+                    Self::handle_connection(&mut stream, &pump_addr);
+                }
+                Err(e) => {
+                    eprintln!("Failed to accept connection: {}", e);
+                }
+            }
+        }
+    }
+    fn handle_connection(stream: &mut std::net::TcpStream, pump_addr: &Addr<Pump>) {
+        let peer_addr = stream
+            .peer_addr()
+            .map(|p| p.to_string())
+            .unwrap_or_else(|_| "unknown".into());
+
+        println!("New connection from {}", peer_addr);
+
+        match Self::receive_fuelrequest(stream, &peer_addr) {
+            Ok(Some((request, addr))) => {
+                println!(
+                    "Received FuelRequest: card_id={}, liters={} from {}",
+                    request.card_id, request.liters, addr
+                );
+
+                let msg = ServiceStationYPFMessage::RefuelRequest {
+                    op_code: 0,
+                    request,
+                    card_address: addr.clone(),
+                };
+
+                pump_addr.do_send(msg);
+
+                if let Err(e) = Self::send_response(stream, b"OK") {
+                    eprintln!("Failed to send OK to {}: {}", addr, e);
+                }
+            }
+
+            Ok(None) => {
+                eprintln!("Client {} closed the connection", peer_addr);
+            }
+
+            Err(err_msg) => {
+                eprintln!("{}", err_msg);
+                let _ = Self::send_response(stream, b"ERROR_PARSE");
+            }
+        }
+    }
+
+    fn send_response(stream: &mut std::net::TcpStream, msg: &[u8]) -> std::io::Result<()> {
+        stream.write_all(msg)
     }
 
     // receive fuelrequest -> read from stream, parse JSON into FuelRequest
@@ -158,25 +149,17 @@ impl Pump {
 
                 // Try to parse as a direct FuelRequest first (legacy/simple clients)
                 if let Ok(request) = serde_json::from_str::<FuelRequest>(&req_str) {
-                    return Ok(Some((request, peer_addr.to_string())));
-                }
-
-                // Otherwise try to parse as the ServiceStationYPFMessage wrapper and extract the inner request
-                match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
-                    Ok(ServiceStationYPFMessage::RefuelRequest {
-                        op_code: _op,
-                        request,
-                        card_address,
-                    }) => {
-                        return Ok(Some((request, card_address)));
+                    Ok(Some((request, peer_addr.to_string())))
+                } else {
+                    // Otherwise try to parse as the ServiceStationYPFMessage wrapper and extract the inner request
+                    match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
+                        Ok(ServiceStationYPFMessage::RefuelRequest {
+                            op_code: _op,
+                            request,
+                            card_address,
+                        }) => Ok(Some((request, card_address))),
+                        Err(e) => Err(format!("Failed to parse request: {}\nRaw: {}", e, req_str)),
                     }
-                    Ok(_) => {
-                        return Err(format!(
-                            "Received unsupported ServiceStation message: {}",
-                            req_str
-                        ));
-                    }
-                    Err(e) => Err(format!("Failed to parse request: {}\nRaw: {}", e, req_str)),
                 }
             }
 
@@ -184,11 +167,6 @@ impl Pump {
 
             Err(e) => Err(format!("Failed reading from client {}: {}", peer_addr, e)),
         }
-    }
-
-    // send expense -> send a response back to the client (e.g., "OK" or error)
-    fn send_expense(stream: &mut std::net::TcpStream, resp: &[u8]) -> std::io::Result<()> {
-        stream.write_all(resp)
     }
 
     pub fn run(&self, ctx: &mut Context<Self>) {

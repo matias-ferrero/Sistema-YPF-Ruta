@@ -44,7 +44,7 @@ impl CardClient {
     }
 
     async fn get_limit_from_company(&self, card_addr: &actix::Addr<Card>) -> u32 {
-        let new_limit = match card_addr
+        match card_addr
             .send(SendMessageToCompany::GetLimit {
                 op_code: OpCodes::GetLimit as u32,
                 card_id: self.card_id,
@@ -69,8 +69,7 @@ impl CardClient {
                 );
                 5000
             }
-        };
-        new_limit
+        }
     }
 
     fn get_liters_to_load(&self) -> Result<u32> {

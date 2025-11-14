@@ -1,6 +1,7 @@
 use actix::Message;
 use serde::{Deserialize, Serialize};
 
+#[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub enum ServiceStationYPFMessage {
     RefuelRequest {
@@ -10,6 +11,7 @@ pub enum ServiceStationYPFMessage {
     },
 }
 
+#[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub struct FuelRequest {
     pub company_id: u32,
@@ -18,6 +20,7 @@ pub struct FuelRequest {
     pub limit: u32,
 }
 
+#[allow(dead_code)]
 impl FuelRequest {
     pub fn new(company_id: u32, card_id: u32, liters: u32, limit: u32) -> Self {
         Self {
@@ -33,6 +36,7 @@ impl Message for ServiceStationYPFMessage {
     type Result = ();
 }
 
+#[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub enum SendMessageToCompany {
     GetLimit { op_code: u32, card_id: u32 },

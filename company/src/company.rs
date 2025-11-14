@@ -1,6 +1,5 @@
 use actix::{Actor, Context};
 use common::message::SendMessageToCompany;
-use serde_json;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -30,17 +29,16 @@ impl CompanyHandler {
                         Ok(bytes_read) => {
                             let req_str = String::from_utf8_lossy(&buffer[..bytes_read]);
                             match serde_json::from_str::<SendMessageToCompany>(&req_str) {
-                                Ok(SendMessageToCompany::GetLimit { op_code: _, card_id }) => {
+                                Ok(SendMessageToCompany::GetLimit {
+                                    op_code: _,
+                                    card_id,
+                                }) => {
                                     println!("Received GetLimit for card_id {}", card_id);
                                     // TODO: replace hardcoded limit with real logic
                                     let response = b"5000";
                                     if let Err(e) = stream.write_all(response) {
                                         eprintln!("Failed to write response: {}", e);
                                     }
-                                }
-                                Ok(_) => {
-                                    eprintln!("Received unsupported SendMessageToCompany variant");
-                                    let _ = stream.write_all(b"ERROR_UNSUPPORTED_MESSAGE");
                                 }
                                 Err(e) => {
                                     eprintln!("Failed to parse message: {}\nraw: {}", e, req_str);

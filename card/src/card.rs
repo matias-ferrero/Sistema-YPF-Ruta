@@ -45,7 +45,7 @@ impl Handler<ServiceStationYPFMessage> for Card {
             if let Ok(serialized) = serde_json::to_string(&msg) {
                 if let Err(e) = stream.write_all(serialized.as_bytes()) {
                     println!("Failed to send serialized message: {}", e);
-                    return ();
+                    return;
                 }
 
                 let mut buffer = [0; 512];
