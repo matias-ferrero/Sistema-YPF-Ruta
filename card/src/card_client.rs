@@ -1,9 +1,10 @@
 use actix::Actor;
 use common::constants::ADRESS_COMPANY;
-use common::constants::ADRESS_TERMINAL;
+use common::constants::ADRESS_SERVICE_ESTATION;
 use common::constants::OpCodes;
+use common::message::FuelRequest;
 use common::message::SendMessageToCompany;
-use common::message::TerminalYPFMessage;
+use common::message::ServiceStationYPFMessage;
 use std::io::{self, Result, Write};
 
 use crate::card::Card;
@@ -26,7 +27,7 @@ impl CardClient {
             self.company_id,
             self.card_id,
             ADRESS_COMPANY.to_string(),
-            ADRESS_TERMINAL.to_string(),
+            ADRESS_SERVICE_ESTATION.to_string(),
         );
         let card_addr = card.start();
         println!("Card actor started.");
@@ -89,12 +90,10 @@ impl CardClient {
         limit: u32,
         liters: u32,
     ) -> Result<()> {
-        card_addr.do_send(TerminalYPFMessage::RefuelRequest {
+        card_addr.do_send(ServiceStationYPFMessage::RefuelRequest {
             op_code: OpCodes::RefuelRequest as u32,
-            company_id: self.company_id,
-            card_id: self.card_id,
-            liters,
-            limit,
+            request: FuelRequest::new(self.company_id, self.card_id, liters, limit),
+            card_address: ADRESS_SERVICE_ESTATION.to_string(),
         });
         Ok(())
     }

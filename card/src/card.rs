@@ -1,5 +1,5 @@
 use actix::{Actor, Context, Handler};
-use common::message::{SendMessageToCompany, TerminalYPFMessage};
+use common::message::{SendMessageToCompany, ServiceStationYPFMessage};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -9,7 +9,7 @@ use std::{
 pub struct Card {
     company_id: u32,
     card_id: u32,
-    company_address: String,      // replace Addr<CompanyHandler> with a TCP address
+    company_address: String, // replace Addr<CompanyHandler> with a TCP address
     terminal_ypf_address: String, // replace Addr<TerminalYPF> with a TCP address
     tcp_connection: Option<TcpStream>, // Add an optional TCP connection
 }
@@ -35,10 +35,10 @@ impl Actor for Card {
     type Context = Context<Self>;
 }
 
-impl Handler<TerminalYPFMessage> for Card {
+impl Handler<ServiceStationYPFMessage> for Card {
     type Result = ();
 
-    fn handle(&mut self, msg: TerminalYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(&mut self, msg: ServiceStationYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
         if let Ok(mut stream) = TcpStream::connect(&self.terminal_ypf_address) {
             println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
 
