@@ -1,6 +1,5 @@
 use actix::Actor;
 use common::constants::ADDRESS_COMPANY;
-use common::constants::ADDRESS_SERVICE_ESTATION;
 use common::constants::OpCodes;
 use common::message::FuelRequest;
 use common::message::SendMessageToCompany;
@@ -22,12 +21,12 @@ impl CardClient {
         }
     }
 
-    pub async fn run(&self) -> Result<()> {
+    pub async fn run(&self, address: &str) -> Result<()> {
         let card = Card::new(
             self.company_id,
             self.card_id,
             ADDRESS_COMPANY.to_string(),
-            ADDRESS_SERVICE_ESTATION.to_string(),
+            address.to_string(),
         );
         let card_addr = card.start();
         println!("Card actor started.");
@@ -39,7 +38,7 @@ impl CardClient {
             let litros: u32 = self.get_liters_to_load()?;
             println!("Litros a cargar: {:?}", litros);
 
-            self.send_refuel_request(&card_addr, new_limit, litros)?;
+            self.send_refuel_request(&card_addr, new_limit, litros, address)?;
         }
     }
 
@@ -88,11 +87,12 @@ impl CardClient {
         card_addr: &actix::Addr<Card>,
         limit: u32,
         liters: u32,
+        card_address: &str,
     ) -> Result<()> {
         card_addr.do_send(ServiceStationYPFMessage::RefuelRequest {
             op_code: OpCodes::RefuelRequest as u32,
             request: FuelRequest::new(self.company_id, self.card_id, liters, limit),
-            card_address: ADDRESS_SERVICE_ESTATION.to_string(),
+            card_address: card_address.to_string(),
         });
         Ok(())
     }
