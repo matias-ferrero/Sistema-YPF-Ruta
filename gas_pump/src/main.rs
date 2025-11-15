@@ -1,37 +1,38 @@
-use crate::message::Start;
 use crate::pump::Pump;
 use actix::Actor;
+use common::message::Start;
+use log::{debug, error, info};
 use std::{
     env, process,
     sync::{Arc, Mutex},
 };
 
-pub mod message;
 pub mod pump;
 
 fn parse_args() -> u32 {
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        eprintln!("Wrong program call. Usage is: {} <id>", args[0]);
+        error!("Wrong program call. Usage is: {} <id>", args[0]);
         process::exit(1);
     }
 
     match args[1].parse::<u32>() {
         Ok(id) => id,
         Err(_) => {
-            eprintln!("Error: <id> must be a positive integer.");
+            error!("Error: <id> must be a positive integer.");
             process::exit(1);
         }
     }
 }
 
-//TODO Check better ways to do the vector of adress
+//TODO Check better ways to do the vector of address
 #[actix_rt::main]
 async fn main() {
     // Parse arguments
     let id = parse_args();
-    println!("Starting pumps with ID: {}", id);
+    env_logger::init();
+    info!("Starting pumps with ID: {}", id);
 
     // Create a shared list of pumps
     let shared_pumps = Arc::new(Mutex::new(Vec::new()));
@@ -41,11 +42,11 @@ async fn main() {
     const NUM_PUMPS: usize = 10;
     for _ in 0..NUM_PUMPS {
         let pump = Pump::new(shared_pumps.clone(), leader_assigned.clone()).start();
-        println!("Sending Start message to pump...");
+        debug!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
     }
 
-    println!("Actix system running. Press Ctrl+C to stop.");
+    debug!("Actix system running. Press Ctrl+C to stop.");
     tokio::signal::ctrl_c().await.unwrap();
-    println!("Shutting down Actix system.");
+    debug!("Shutting down Actix system.");
 }

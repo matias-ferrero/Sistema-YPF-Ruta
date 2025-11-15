@@ -1,7 +1,8 @@
-use crate::message::{NotifyAvailability, ProcessPayment, SelectServiceStation, Start};
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
-use common::constants::ADRESS_SERVICE_ESTATION;
+use common::constants::ADDRESS_SERVICE_ESTATION;
 use common::message::{FuelRequest, ServiceStationYPFMessage};
+use common::message::{NotifyAvailability, ProcessPayment, SelectServiceStation, Start};
+use log::{debug, error, info};
 use std::io::{Read, Write};
 use std::{
     collections::VecDeque,
@@ -35,6 +36,9 @@ pub struct Pump {
     pub service_station_address: Option<String>,
     //TODO admin regional
 }
+impl Actor for Pump {
+    type Context = Context<Self>;
+}
 impl Pump {
     pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>, leader_assigned: Arc<Mutex<bool>>) -> Self {
         Self {
@@ -53,7 +57,7 @@ impl Pump {
             let addr = self
                 .service_station_address
                 .as_deref()
-                .unwrap_or(ADRESS_SERVICE_ESTATION)
+                .unwrap_or(ADDRESS_SERVICE_ESTATION)
                 .to_string();
             // pass the actor address so the listener thread can notify the actor
             let pump_addr = ctx.address();
@@ -66,11 +70,11 @@ impl Pump {
 
         std::thread::spawn(move || match Self::connect(&address) {
             Ok(listener) => {
-                println!("Leader pump listening on {}", address);
+                info!("Leader pump listening on {}", address);
                 Self::accept_loop(listener, pump_addr);
             }
             Err(e) => {
-                eprintln!("Could not bind to {}: {}", address, e);
+                error!("Could not bind to {}: {}", address, e);
             }
         });
     }
@@ -85,7 +89,7 @@ impl Pump {
                     Self::handle_connection(&mut stream, &pump_addr);
                 }
                 Err(e) => {
-                    eprintln!("Failed to accept connection: {}", e);
+                    error!("Failed to accept connection: {}", e);
                 }
             }
         }
@@ -96,11 +100,11 @@ impl Pump {
             .map(|p| p.to_string())
             .unwrap_or_else(|_| "unknown".into());
 
-        println!("New connection from {}", peer_addr);
+        info!("Receive connection of card from {}", peer_addr);
 
         match Self::receive_fuelrequest(stream, &peer_addr) {
             Ok(Some((request, addr))) => {
-                println!(
+                info!(
                     "Received FuelRequest: card_id={}, liters={} from {}",
                     request.card_id, request.liters, addr
                 );
@@ -114,16 +118,16 @@ impl Pump {
                 pump_addr.do_send(msg);
 
                 if let Err(e) = Self::send_response(stream, b"OK") {
-                    eprintln!("Failed to send OK to {}: {}", addr, e);
+                    error!("Failed to send OK to {}: {}", addr, e);
                 }
             }
 
             Ok(None) => {
-                eprintln!("Client {} closed the connection", peer_addr);
+                error!("Client {} closed the connection", peer_addr);
             }
 
             Err(err_msg) => {
-                eprintln!("{}", err_msg);
+                error!("{}", err_msg);
                 let _ = Self::send_response(stream, b"ERROR_PARSE");
             }
         }
@@ -171,30 +175,37 @@ impl Pump {
 
     pub fn run(&self, ctx: &mut Context<Self>) {
         if self.is_leader {
-            println!("Pump is running as leader.");
+            debug!("Pump is running as leader.");
             self.listen_for_card_connection(ctx);
         } else {
-            println!("Pump is running as follower.");
+            debug!("Pump is running as follower.");
         }
         // Schedule a periodic task every 1 second
         ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
-            println!("Pump is running and checking for messages...");
+            debug!("Pump is running and checking for messages...");
 
             // Process requests in the mailbox
             if let Some(request) = actor.request_mailbox.pop_front() {
-                println!(
-                    "Processing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
+                info!(
+                    "Pump is Pocessing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
                     request.operation_code,
                     request.company_id,
                     request.card_id,
                     request.expense,
                     request.date
                 );
+                actor.buffered_expenses.push_back(BufferedExpense {
+                    company_id: request.company_id,
+                    card_id: request.card_id,
+                    liters: request.expense as u32, // assuming expense represents liters here
+                    limit: 0,                       // default limit, adjust as needed
+                    card_address: String::new(),    // default address, adjust as needed
+                });
             }
 
             // Process buffered expenses
             if let Some(buffered) = actor.buffered_expenses.pop_front() {
-                println!(
+                info!(
                     "Processing buffered expense: Card {}, Company {}, Liters {}, Limit {}, Addr {}",
                     buffered.card_id, buffered.company_id, buffered.liters, buffered.limit, buffered.card_address
                 );
@@ -203,12 +214,8 @@ impl Pump {
     }
 }
 
-impl Actor for Pump {
-    type Context = Context<Self>;
-}
-
 impl Handler<SelectServiceStation> for Pump {
-    type Result = Option<Addr<Pump>>;
+    type Result = Option<String>; // TODO Changed Addr<Pump>
 
     fn handle(&mut self, _msg: SelectServiceStation, _ctx: &mut Self::Context) -> Self::Result {
         None
@@ -227,7 +234,7 @@ impl Handler<ServiceStationYPFMessage> for Pump {
                 card_address,
             } => {
                 // Log received values (FuelRequest has public fields)
-                println!(
+                info!(
                     "Pump actor received RefuelRequest: company={}, card={}, liters={} addr={}",
                     request.company_id, request.card_id, request.liters, card_address
                 );
@@ -249,7 +256,7 @@ impl Handler<NotifyAvailability> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: NotifyAvailability, _ctx: &mut Self::Context) {
-        println!("Pump is now available.");
+        info!("Pump is now available.");
     }
 }
 
@@ -257,23 +264,23 @@ impl Handler<Start> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
-        println!("Pump actor started.");
+        debug!("Pump actor started.");
 
         // Add this pump's address to the shared list
         let addr = ctx.address();
         let mut pumps = self.pumps.lock().unwrap();
         pumps.push(addr);
 
-        // Assign leader role to the first pump
+        // Assign leader role to the first pump TODO BULLY ALGORITHM
         let mut leader_assigned = self.leader_assigned.lock().unwrap();
         if !*leader_assigned {
             self.is_leader = true;
             *leader_assigned = true;
-            self.service_station_address = Some(ADRESS_SERVICE_ESTATION.to_string());
-            println!("This pump is the leader.");
+            self.service_station_address = Some(ADDRESS_SERVICE_ESTATION.to_string());
+            info!("The pump leader has address: {}", ADDRESS_SERVICE_ESTATION);
         }
 
-        println!(
+        debug!(
             "Pump added to the shared list. Total pumps: {}",
             pumps.len()
         );
@@ -285,7 +292,7 @@ impl Handler<ProcessPayment> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: ProcessPayment, _ctx: &mut Self::Context) {
-        println!(
+        debug!(
             "Processing payment: Operation {}, Company {}, Card {}, Liters {}, Limit {}, Address {}",
             msg.operation_code,
             msg.company_id,
@@ -295,7 +302,6 @@ impl Handler<ProcessPayment> for Pump {
             msg.card_address
         );
 
-        // Example logic: Add the payment to the buffered expenses (keep card TCP address)
         self.buffered_expenses.push_back(BufferedExpense {
             company_id: msg.company_id,
             card_id: msg.card_id,
