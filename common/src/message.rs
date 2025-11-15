@@ -74,7 +74,6 @@ impl Message for Start {
     type Result = ();
 }
 
-// Add the ProcessPayment message
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub struct ProcessPayment {
@@ -87,5 +86,39 @@ pub struct ProcessPayment {
 }
 
 impl Message for ProcessPayment {
+    type Result = ();
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize)]
+pub struct Expense {
+    pub company_id: u32,
+    pub card_id: u32,
+    pub total: f64,
+    pub date: String,
+}
+
+#[allow(dead_code)]
+impl Expense {
+    pub fn new(company_id: u32, card_id: u32, total: f64, date: String) -> Self {
+        Self {
+            company_id,
+            card_id,
+            total,
+            date,
+        }
+    }
+}
+impl Message for Expense {
+    type Result = ();
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize)]
+pub struct SetAddress {
+    pub address: String,
+}
+
+impl Message for SetAddress {
     type Result = ();
 }

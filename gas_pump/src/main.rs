@@ -41,7 +41,8 @@ async fn main() {
     // Start 10 Pump actors
     const NUM_PUMPS: usize = 10;
     for _ in 0..NUM_PUMPS {
-        let pump = Pump::new(shared_pumps.clone(), leader_assigned.clone()).start();
+        // Use the async spawn helper which can perform setup before creating the actor
+        let pump = Pump::spawn_with_setup(shared_pumps.clone(), leader_assigned.clone()).await;
         debug!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
     }

@@ -2,9 +2,8 @@
 
 # card
 
-```
+```bash
 cargo run --package card --bin card arg1 arg2
-
 ```
 
 -   arg1 = id_empresa
@@ -16,12 +15,26 @@ TODO:
 
 # surtidor
 
-```
+```bash
 cargo run --package gas_pump -- <id>
 ```
 
 # empresa
 
-```
+```bash
 cargo run --package company
+```
+
+# Running with logs
+
+# info level logs
+
+```bash
+RUST_LOG=info cargo run --package gas_pump -- 1
+```
+
+# debug level logs (more verbose)
+
+```bash
+RUST_LOG=debug cargo run --package gas_pump -- 1
 ```
