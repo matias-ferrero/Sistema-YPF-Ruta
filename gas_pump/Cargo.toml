@@ -1,0 +1,16 @@
+[package]
+name = "gas_pump"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+actix = "0.13.5"
+actix-rt = "2.11.0"
+tokio = "1.48.0"
+tokio-macros = "1"
+common = { path = "../common" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
