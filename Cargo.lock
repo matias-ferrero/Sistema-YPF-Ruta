@@ -49,6 +49,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "actix_async_handler"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3ca201f173c8bcea4f7f97855709b257ec0bac121c14f391ddfad0ab2930bc2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "rust-format",
+ "syn 2.0.110",
+]
+
+[[package]]
 name = "actix_derive"
 version = "0.6.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -103,9 +115,21 @@ version = "0.1.0"
 dependencies = [
  "actix",
  "actix-rt",
+ "actix_async_handler",
  "common",
  "serde",
  "serde_json",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+]
+
+[[package]]
+name = "company_admin"
+version = "0.1.0"
+dependencies = [
+ "common",
+ "tokio",
 ]
 
 [[package]]
@@ -163,7 +187,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-macros",
+ "tokio-macros 1.8.2",
 ]
 
 [[package]]
@@ -276,6 +300,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "rust-format"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "60e7c00b6c3bf5e38a880eec01d7e829d12ca682079f8238a464def3c4b31627"
+dependencies = [
+ "proc-macro2",
 ]
 
 [[package]]
@@ -393,6 +426,7 @@ dependencies = [
  "pin-project-lite",
  "signal-hook-registry",
  "socket2",
+ "tokio-macros 2.6.0",
  "windows-sys 0.61.2",
 ]
 
@@ -405,6 +439,28 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 1.0.109",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "af407857209536a95c8e56f8231ef2c2e2aff839b22e07a1ffcbc617e9db9fa5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.110",
+]
+
+[[package]]
+name = "tokio-stream"
+version = "0.1.17"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "eca58d7bba4a75707817a2c44174253f9236b2d5fbd055602e9d5c07c139a047"
+dependencies = [
+ "futures-core",
+ "pin-project-lite",
+ "tokio",
 ]
 
 [[package]]
