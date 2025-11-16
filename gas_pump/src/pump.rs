@@ -2,7 +2,9 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::PRICEPERLITER;
 use common::message::Expense;
 use common::message::{FuelRequest, ServiceStationYPFMessage};
-use common::message::{NotifyAvailability, ProcessPayment, SelectServiceStation, Start, SetAddress};
+use common::message::{
+    NotifyAvailability, ProcessPayment, SelectServiceStation, SetAddress, Start,
+};
 use log::{debug, error, info};
 use std::io::{Read, Write};
 use std::{
@@ -45,8 +47,8 @@ impl Actor for Pump {
 impl Pump {
     pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>, leader_assigned: Arc<Mutex<bool>>) -> Self {
         Self {
-
-            address: String::new(),            pumps,
+            address: String::new(),
+            pumps,
             request_mailbox: VecDeque::new(),
             mailbox_expenses: VecDeque::new(),
             buffered_expenses: VecDeque::new(),
@@ -64,27 +66,39 @@ impl Pump {
         pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
         leader_assigned: Arc<Mutex<bool>>,
     ) -> Addr<Pump> {
-    // Placeholder for async setup work (config, DNS, etc.). Currently nothing to await,
-    // but kept as async to allow future awaits (e.g. reading config or connecting).
-    // Use port 0 so the OS assigns a free port (randomized port) for each leader.
-    let service_addr = "127.0.0.1:0".to_string();
+        // Bind to 127.0.0.1:0 to get a unique address for each pump
+        let listener =
+            std::net::TcpListener::bind("127.0.0.1:0").expect("Failed to bind to address");
+        let service_addr = listener.local_addr().unwrap().to_string();
 
         // Create the actor and run actor-local initialization inside the create closure
         let actor_addr = Pump::create(move |ctx| {
             // Build the Pump instance
             let mut pump = Pump::new(pumps.clone(), leader_assigned.clone());
 
-            // Decide leader here (first created becomes leader). This mirrors the previous Start logic
-            let mut leader_guard = leader_assigned.lock().unwrap();
-            if !*leader_guard {
-                *leader_guard = true;
-                pump.is_leader = true;
-                pump.service_station_address = Some(service_addr.clone());
-                // Save this pump's public address (will be overwritten if listener reports a different bound address)
-                pump.address = service_addr.clone();
-                // start listening for cards (spawns a thread)
+            // Assign leader role to the first pump
+            {
+                let mut leader_guard = leader_assigned.lock().unwrap();
+                if !*leader_guard {
+                    *leader_guard = true;
+                    pump.is_leader = true;
+                    pump.service_station_address = Some(service_addr.clone());
+                    info!("This pump became the leader.");
+                }
+            }
+
+            // Assign the unique address to the pump
+            pump.address = service_addr.clone();
+
+            // Start the listener for the leader pump
+            if pump.is_leader {
                 pump.start_listener(&service_addr, ctx.address());
-                info!("Spawned pump and started listener on {}", service_addr);
+                info!(
+                    "Spawned leader pump and started listener on {}",
+                    service_addr
+                );
+            } else {
+                info!("Spawned follower pump with address {}", service_addr);
             }
 
             pump
@@ -112,10 +126,11 @@ impl Pump {
 
         std::thread::spawn(move || match Self::connect(&address) {
             Ok(listener) => {
-                // Inform actor of the actual bound address (OS may adjust/address may be resolved)
                 match listener.local_addr() {
                     Ok(local) => {
-                        let _ = pump_addr.do_send(SetAddress { address: local.to_string() });
+                        let _ = pump_addr.do_send(SetAddress {
+                            address: local.to_string(),
+                        });
                     }
                     Err(e) => {
                         error!("Could not get local_addr for listener {}: {}", address, e);
@@ -152,6 +167,9 @@ impl Pump {
             .unwrap_or_else(|_| "unknown".into());
 
         info!("Receive connection of card from {}", peer_addr);
+
+        // Ensure only the leader processes the request
+        pump_addr.do_send(NotifyAvailability); // Notify the pump that it's available
 
         match Self::receive_fuelrequest(stream, &peer_addr) {
             Ok(Some((request, addr))) => {
@@ -202,11 +220,10 @@ impl Pump {
             Ok(bytes_read) if bytes_read > 0 => {
                 let req_str = String::from_utf8_lossy(&buffer[..bytes_read]);
 
-                // Try to parse as a direct FuelRequest first (legacy/simple clients)
+
                 if let Ok(request) = serde_json::from_str::<FuelRequest>(&req_str) {
                     Ok(Some((request, peer_addr.to_string())))
                 } else {
-                    // Otherwise try to parse as the ServiceStationYPFMessage wrapper and extract the inner request
                     match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
                         Ok(ServiceStationYPFMessage::RefuelRequest {
                             op_code: _op,
@@ -218,7 +235,7 @@ impl Pump {
                 }
             }
 
-            Ok(_) => Ok(None), // closed connection
+            Ok(_) => Ok(None), 
 
             Err(e) => Err(format!("Failed reading from client {}: {}", peer_addr, e)),
         }
@@ -226,19 +243,15 @@ impl Pump {
 
     pub fn run(&self, ctx: &mut Context<Self>) {
         if self.is_leader {
-            debug!("Pump is running as leader.");
             self.listen_for_card_connection(ctx);
-        } else {
-            debug!("Pump is running as follower.");
         }
-        // Schedule a periodic task every 1 second
-        ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
-            debug!("Pump is running and checking for messages...");
 
-            // Process requests in the mailbox
+        ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
+            info!("Pump is running and checking for messages with address {}", actor.address);
+
             if let Some(request) = actor.request_mailbox.pop_front() {
                 info!(
-                    "Pump is Pocessing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
+                    "Pump is processing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
                     request.operation_code,
                     request.company_id,
                     request.card_id,
@@ -248,39 +261,11 @@ impl Pump {
                 actor.buffered_expenses.push_back(BufferedExpense {
                     company_id: request.company_id,
                     card_id: request.card_id,
-                    liters: request.expense as u32, // assuming expense represents liters here
-                    limit: 0,                       // default limit, adjust as needed
-                    card_address: String::new(),    // default address, adjust as needed
+                    liters: request.expense as u32, 
+                    limit: 0,                      
+                    card_address: String::new(),    
                 });
-
             }
-
-            // Process buffered expenses
-            if let Some(buffered) = actor.buffered_expenses.pop_front() {
-                info!(
-                    "Processing buffered expense: Card {}, Company {}, Liters {}, Limit {}, Addr {}",
-                    buffered.card_id, buffered.company_id, buffered.liters, buffered.limit, buffered.card_address
-                );
-            
-                //create expense
-                let expense = Expense {
-                    company_id: buffered.company_id,
-                    card_id:  buffered.card_id,
-                    total: (buffered.liters as f64) * PRICEPERLITER,
-                    date: String::new(),
-                };
-
-                //send to lider service station mailbox
-                // Send expense to the leader pump if available (fallback to local mailbox)
-                if let Some(leader) = actor.pumps.lock().unwrap().get(0).cloned() {
-                    leader.do_send(expense);
-                } else {
-                    // no leader known, buffer expense
-                    actor.mailbox_expenses.push_back(expense);
-                }
-            }
-
-                
         });
     }
 }
@@ -336,8 +321,12 @@ impl Handler<SetAddress> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: SetAddress, _ctx: &mut Self::Context) -> Self::Result {
-        self.address = msg.address;
+        self.address = msg.address.clone();
         info!("Pump saved its address: {}", self.address);
+
+        if self.is_leader {
+            info!("Leader pump is now listening on {}", self.address);
+        }
     }
 }
 
@@ -352,12 +341,14 @@ impl Handler<Start> for Pump {
         let mut pumps = self.pumps.lock().unwrap();
         pumps.push(addr);
 
-        // Assign leader role to the first pump TODO BULLY ALGORITHM
-        let mut leader_assigned = self.leader_assigned.lock().unwrap();
-        if !*leader_assigned {
-            self.is_leader = true;
-            *leader_assigned = true;
-            info!("This pump became leader; listener will report bound address shortly.");
+        // Assign leader role to the first pump
+        {
+            let mut leader_assigned = self.leader_assigned.lock().unwrap();
+            if !*leader_assigned {
+                self.is_leader = true;
+                *leader_assigned = true;
+                info!("This pump became leader; listener will report bound address shortly.");
+            }
         }
 
         debug!(
@@ -397,8 +388,8 @@ impl Handler<Expense> for Pump {
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) {
         info!(
-            "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}", self.address,
-            msg.company_id, msg.card_id, msg.total, msg.date
+            "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
+            self.address, msg.company_id, msg.card_id, msg.total, msg.date
         );
 
         //TODO SEND TO ADMIN REGIONAL

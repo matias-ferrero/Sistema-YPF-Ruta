@@ -1,5 +1,4 @@
 use crate::pump::Pump;
-use actix::Actor;
 use common::message::Start;
 use log::{debug, error, info};
 use std::{
