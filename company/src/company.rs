@@ -12,7 +12,6 @@ use common::message::SendMessageToCompany;
 /// ===============
 /// Se encarga SOLO de escribir en el socket. Por ende,
 /// mantiene el WriteHalf y lo va devolviendo después de cada write.
-
 struct TcpSender {
     write: Option<WriteHalf<TcpStream>>,
 }
@@ -59,14 +58,14 @@ impl CompanyHandler {
     pub fn new(stream: TcpStream, ctx: &mut Context<Self>) -> Self {
         let (read, write) = split(stream);
 
-        // Creamos el actor que escribe
+        // se crea el actor que escribe por socket
         let tcp_sender = TcpSender { write: Some(write) }.start();
 
-        // Creamos el stream de lectura (línea por línea)
+        // se crea y el stream de lectura (línea por línea)
         let reader = BufReader::new(read);
         let lines_stream = LinesStream::new(reader.lines());
 
-        // Registramos el stream para que `handle()` se llame por cada línea
+        // esto registra el stream para que `handle()` se llame por cada línea
         CompanyHandler::add_stream(lines_stream, ctx);
 
         CompanyHandler {
@@ -91,7 +90,6 @@ impl Actor for CompanyHandler {
 /// LECTURA del socket
 /// ===============
 /// Llega cada línea del stream TCP como un String.
-
 impl StreamHandler<Result<String, std::io::Error>> for CompanyHandler {
     fn handle(&mut self, item: Result<String, std::io::Error>, _ctx: &mut Self::Context) {
         let Ok(line) = item else {
@@ -99,14 +97,14 @@ impl StreamHandler<Result<String, std::io::Error>> for CompanyHandler {
             return;
         };
 
-        // Primer mensaje: company_id
+        // primer mensaje: company_id
         if self.company_id.is_none() {
             self.company_id = Some(line.trim().to_string());
             println!("[CompanyHandler] Empresa conectada: {}", line.trim());
             return;
         }
 
-        // Demás mensajes = JSON del protocolo
+        // resto de mensajes = JSON del protocolo (seguro cambie)
         match serde_json::from_str::<SendMessageToCompany>(&line) {
             Ok(SendMessageToCompany::GetLimit {
                 op_code: _,
@@ -117,6 +115,8 @@ impl StreamHandler<Result<String, std::io::Error>> for CompanyHandler {
                 // TODO reemplazar por lógica real
                 let limit = "5000\n".to_string();
 
+                // este tcp sender deberia ser hacia la entidad de "abajo",
+                // (tarjeta?) que esta pidiendo obtener su limite
                 self.tcp_sender.do_send(TcpMessage(limit));
             }
 

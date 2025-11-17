@@ -28,7 +28,6 @@ impl Server {
                 Ok((stream, addr)) => {
                     println!("[SERVER] Conexión entrante de {}", addr);
 
-                    // Crear actor por conexión
                     CompanyHandler::create(move |ctx| CompanyHandler::new(stream, ctx));
 
                     // let actor = CompanyHandler::new(stream);
