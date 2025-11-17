@@ -7,6 +7,7 @@ use crate::company::CompanyHandler;
 pub struct Server {
     address: String,
     // companies: HashMap<String, Addr<CompanyHandler>>, // posible mapa empresas
+    // regs_admins: Hashmap<String, Addr<RegAdminHandler>>, // posible mapa admins
 }
 
 impl Server {
