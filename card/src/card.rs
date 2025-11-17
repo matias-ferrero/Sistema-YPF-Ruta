@@ -4,6 +4,7 @@ use std::{
     io::{Read, Write},
     net::TcpStream,
 };
+use tokio::net::UdpSocket;
 
 #[allow(dead_code)]
 pub struct Card {
@@ -29,6 +30,20 @@ impl Card {
             tcp_connection: None,
         }
     }
+
+    pub async fn log_and_send_response(
+        socket: &UdpSocket,
+        msg: &[u8],
+        address: &str,
+    ) -> std::io::Result<()> {
+        match socket.send_to(msg, address).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                println!("Failed to send response to {}: {}", address, e);
+                Err(e)
+            }
+        }
+    }
 }
 
 impl Actor for Card {
@@ -39,34 +54,28 @@ impl Handler<ServiceStationYPFMessage> for Card {
     type Result = ();
 
     fn handle(&mut self, msg: ServiceStationYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
-        if let Ok(mut stream) = TcpStream::connect(&self.terminal_ypf_address) {
-            println!("Connected to TerminalYPF at {}", self.terminal_ypf_address);
-
-            if let Ok(serialized) = serde_json::to_string(&msg) {
-                if let Err(e) = stream.write_all(serialized.as_bytes()) {
-                    println!("Failed to send serialized message: {}", e);
+        let terminal_ypf_address = self.terminal_ypf_address.clone();
+        tokio::spawn(async move {
+            let socket = match UdpSocket::bind("0.0.0.0:0").await {
+                Ok(socket) => socket,
+                Err(e) => {
+                    println!("Failed to bind UDP socket: {}", e);
                     return;
                 }
+            };
 
-                let mut buffer = [0; 512];
-                match stream.read(&mut buffer) {
-                    Ok(bytes_read) => {
-                        let response = String::from_utf8_lossy(&buffer[..bytes_read]);
-                        println!("Received response: {}", response);
-                    }
-                    Err(e) => {
-                        println!("Failed to read response: {}", e);
-                    }
+            if let Ok(serialized) = serde_json::to_vec(&msg) {
+                if let Err(e) =
+                    Self::log_and_send_response(&socket, &serialized, &terminal_ypf_address).await
+                {
+                    println!("Failed to send message to {}: {}", terminal_ypf_address, e);
+                } else {
+                    println!("Message sent to TerminalYPF at {}", terminal_ypf_address);
                 }
             } else {
                 println!("Failed to serialize message to TerminalYPF");
             }
-        } else {
-            println!(
-                "Failed to connect to TerminalYPF: {}",
-                self.terminal_ypf_address
-            );
-        }
+        });
     }
 }
 

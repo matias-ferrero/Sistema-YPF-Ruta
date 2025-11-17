@@ -21,17 +21,15 @@ pub struct FuelRequest {
     pub company_id: u32,
     pub card_id: u32,
     pub liters: u32,
-    pub limit: u32,
 }
 
 #[allow(dead_code)]
 impl FuelRequest {
-    pub fn new(company_id: u32, card_id: u32, liters: u32, limit: u32) -> Self {
+    pub fn new(company_id: u32, card_id: u32, liters: u32) -> Self {
         Self {
             company_id,
             card_id,
             liters,
-            limit,
         }
     }
 }
@@ -89,7 +87,6 @@ pub struct ProcessPayment {
     pub company_id: u32,
     pub card_id: u32,
     pub liters: u32,
-    pub limit: u32,
     pub card_address: String,
 }
 

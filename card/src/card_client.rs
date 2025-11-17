@@ -5,6 +5,7 @@ use common::message::FuelRequest;
 use common::message::SendMessageToCompany;
 use common::message::ServiceStationYPFMessage;
 use std::io::{self, Result, Write};
+use tokio::net::UdpSocket;
 
 use crate::card::Card;
 
@@ -38,7 +39,8 @@ impl CardClient {
             let litros: u32 = self.get_liters_to_load()?;
             println!("Litros a cargar: {:?}", litros);
 
-            self.send_refuel_request(&card_addr, new_limit, litros, address)?;
+            self.send_refuel_request(&card_addr, litros, address)
+                .await?;
         }
     }
 
@@ -82,24 +84,41 @@ impl CardClient {
         Ok(litros)
     }
 
-    fn send_refuel_request(
+    async fn send_refuel_request(
         &self,
-        card_addr: &actix::Addr<Card>,
-        limit: u32,
+        _card_addr: &actix::Addr<Card>, // No longer used for UDP
         liters: u32,
         card_address: &str,
     ) -> Result<()> {
         println!(
-            "Sending RefuelRequest to leader pump at {}: liters={}, limit={}",
-            card_address, liters, limit
+            "Sending RefuelRequest to leader pump at {}: liters={}",
+            card_address, liters
         );
 
-        card_addr.do_send(ServiceStationYPFMessage::RefuelRequest {
+        let socket = UdpSocket::bind("0.0.0.0:0").await?;
+        let message = ServiceStationYPFMessage::RefuelRequest {
             op_code: OpCodes::RefuelRequest as u32,
-            request: FuelRequest::new(self.company_id, self.card_id, liters, limit),
+            request: FuelRequest::new(self.company_id, self.card_id, liters),
             card_address: card_address.to_string(),
-        });
+        };
+
+        let serialized = serde_json::to_vec(&message)?;
+        Self::log_and_send_response(&socket, &serialized, card_address).await?;
 
         Ok(())
+    }
+
+    pub async fn log_and_send_response(
+        socket: &UdpSocket,
+        msg: &[u8],
+        address: &str,
+    ) -> std::io::Result<()> {
+        match socket.send_to(msg, address).await {
+            Ok(_) => Ok(()),
+            Err(e) => {
+                println!("Failed to send response to {}: {}", address, e);
+                Err(e)
+            }
+        }
     }
 }
