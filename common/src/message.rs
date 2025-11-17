@@ -11,6 +11,8 @@ pub enum ServiceStationYPFMessage {
         request: FuelRequest,
         card_address: String,
     },
+    NotifyAvailability,
+    ProcessPayment,
 }
 
 #[allow(dead_code)]
@@ -38,6 +40,12 @@ impl Message for ServiceStationYPFMessage {
     type Result = ();
 }
 
+impl ServiceStationYPFMessage {
+    pub fn default() -> Self {
+        ServiceStationYPFMessage::NotifyAvailability
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub enum SendMessageToCompany {
@@ -63,7 +71,7 @@ impl Message for SelectServiceStation {
 pub struct NotifyAvailability;
 
 impl Message for NotifyAvailability {
-    type Result = ();
+    type Result = bool;
 }
 
 #[allow(dead_code)]

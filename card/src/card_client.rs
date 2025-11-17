@@ -89,11 +89,17 @@ impl CardClient {
         liters: u32,
         card_address: &str,
     ) -> Result<()> {
+        println!(
+            "Sending RefuelRequest to leader pump at {}: liters={}, limit={}",
+            card_address, liters, limit
+        );
+
         card_addr.do_send(ServiceStationYPFMessage::RefuelRequest {
             op_code: OpCodes::RefuelRequest as u32,
             request: FuelRequest::new(self.company_id, self.card_id, liters, limit),
             card_address: card_address.to_string(),
         });
+
         Ok(())
     }
 }

@@ -6,7 +6,9 @@ use common::message::{
     NotifyAvailability, ProcessPayment, SelectServiceStation, SetAddress, Start,
 };
 use log::{debug, error, info};
-use std::io::{Read, Write};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::time::timeout;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
@@ -38,7 +40,7 @@ pub struct Pump {
     pub buffered_expenses: VecDeque<BufferedExpense>,
     pub is_leader: bool, // Flag to indicate if this pump is the leader
     pub leader_assigned: Arc<Mutex<bool>>, // Shared flag to track if a leader is assigned
-    pub service_station_address: Option<String>,
+    pub service_station_address: Option<Addr<Pump>>,
     //TODO admin regional
 }
 impl Actor for Pump {
@@ -67,10 +69,9 @@ impl Pump {
         leader_assigned: Arc<Mutex<bool>>,
     ) -> Addr<Pump> {
         // Bind to 127.0.0.1:0 to get a unique address for each pump
-        let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("Failed to bind to address");
+        let listener = Self::connect("127.0.0.1:0").await.expect("Failed to bind to address spawn with setup");
         let service_addr = listener.local_addr().unwrap().to_string();
-
+        info!("Bound to address: {}", service_addr);
         // Create the actor and run actor-local initialization inside the create closure
         let actor_addr = Pump::create(move |ctx| {
             // Build the Pump instance
@@ -82,24 +83,13 @@ impl Pump {
                 if !*leader_guard {
                     *leader_guard = true;
                     pump.is_leader = true;
-                    pump.service_station_address = Some(service_addr.clone());
+                    pump.service_station_address = Some(ctx.address());
                     info!("This pump became the leader.");
                 }
             }
 
             // Assign the unique address to the pump
             pump.address = service_addr.clone();
-
-            // Start the listener for the leader pump
-            if pump.is_leader {
-                pump.start_listener(&service_addr, ctx.address());
-                info!(
-                    "Spawned leader pump and started listener on {}",
-                    service_addr
-                );
-            } else {
-                info!("Spawned follower pump with address {}", service_addr);
-            }
 
             pump
         });
@@ -109,50 +99,67 @@ impl Pump {
 
     pub fn listen_for_card_connection(&self, ctx: &mut Context<Self>) {
         if self.is_leader {
-            // Use configured service station address if present, otherwise fallback to constant
-            let addr = self
-                .service_station_address
-                .as_deref()
-                .unwrap_or("127.0.0.1:0")
-                .to_string();
-            // pass the actor address so the listener thread can notify the actor
+            // Use the pump's own address for the listener
+            let addr = self.address.clone();
             let pump_addr = ctx.address();
-            self.start_listener(&addr, pump_addr);
+            self.start_listener(&addr, pump_addr, self.pumps.clone());
         }
     }
-    pub fn start_listener(&self, address: &str, pump_addr: Addr<Pump>) {
+
+    pub fn start_listener(
+        &self,
+        address: &str,
+        pump_addr: Addr<Pump>,
+        pumps: Arc<Mutex<Vec<Addr<Pump>>>>
+    ) {
         let address = address.to_string();
         let pump_addr = pump_addr.clone();
 
-        std::thread::spawn(move || match Self::connect(&address) {
-            Ok(listener) => {
-                match listener.local_addr() {
-                    Ok(local) => {
-                        let _ = pump_addr.do_send(SetAddress {
-                            address: local.to_string(),
-                        });
+        tokio::spawn(async move {
+            for _ in 0..3 {
+
+                match Self::connect(&address).await {
+                    Ok(tokio_listener) => {
+                        match tokio_listener.local_addr() {
+                            Ok(local) => {
+                                info!("Leader pump successfully bound to {}", local);
+                                let _ = pump_addr.do_send(SetAddress {
+                                    address: local.to_string(),
+                                });
+                            }
+                            Err(e) => {
+                                error!("Could not get local_addr for listener {}: {}", address, e);
+                            }
+                        }
+
+                        info!("Leader pump listening on {}", address);
+
+                        // Start accepting connections
+                        Self::accept_loop(tokio_listener, pumps).await;
+                        break; // Successfully bound, exit the retry loop
                     }
                     Err(e) => {
-                        error!("Could not get local_addr for listener {}: {}", address, e);
+                        error!("Failed to bind to address when starting listener {}: {}", address, e);
                     }
                 }
-                info!("Leader pump listening on {}", address);
-                Self::accept_loop(listener, pump_addr);
-            }
-            Err(e) => {
-                error!("Could not bind to {}: {}", address, e);
             }
         });
     }
 
-    fn connect(address: &str) -> std::io::Result<std::net::TcpListener> {
-        std::net::TcpListener::bind(address)
+    async fn connect(address: &str) -> std::io::Result<TcpListener> {
+        TcpListener::bind(address).await
     }
-    fn accept_loop(listener: std::net::TcpListener, pump_addr: Addr<Pump>) {
-        for stream in listener.incoming() {
-            match stream {
-                Ok(mut stream) => {
-                    Self::handle_connection(&mut stream, &pump_addr);
+    async fn accept_loop(listener: TcpListener, pumps: Arc<Mutex<Vec<Addr<Pump>>>>) {
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(100)); // Limit to 100 connections
+        loop {
+            match listener.accept().await {
+                Ok((stream, _addr)) => {
+                    let pumps = pumps.clone();
+                    let permit = semaphore.clone().acquire_owned().await.unwrap();
+                    tokio::spawn(async move {
+                        let _permit = permit; // Keep the permit alive for the duration of the task
+                        Self::handle_connection(stream, pumps).await;
+                    });
                 }
                 Err(e) => {
                     error!("Failed to accept connection: {}", e);
@@ -160,84 +167,109 @@ impl Pump {
             }
         }
     }
-    fn handle_connection(stream: &mut std::net::TcpStream, pump_addr: &Addr<Pump>) {
+    async fn handle_connection(
+        mut stream: TcpStream,
+        pumps: Arc<Mutex<Vec<Addr<Pump>>>>
+    ) {
         let peer_addr = stream
             .peer_addr()
             .map(|p| p.to_string())
             .unwrap_or_else(|_| "unknown".into());
+    
+        info!("Received connection from card at {}", peer_addr);
+    
+        if let Err(e) = Self::receive_fuelrequest(&mut stream, &peer_addr).await {
+            error!("Error receiving FuelRequest: {}", e);
+            let _ = stream.shutdown().await; // Gracefully close the connection
+            return;
+        }
 
-        info!("Receive connection of card from {}", peer_addr);
+        let address = Self::find_available_pump(&pumps).await;
 
-        // Ensure only the leader processes the request
-        pump_addr.do_send(NotifyAvailability); // Notify the pump that it's available
+        if let Some(pump) = address {
+            if let Err(e) = Self::send_message_to_pump(pump, ServiceStationYPFMessage::NotifyAvailability).await {
+                error!("Failed to send message to pump: {}", e);
+            }
+        }
 
-        match Self::receive_fuelrequest(stream, &peer_addr) {
-            Ok(Some((request, addr))) => {
-                info!(
-                    "Received FuelRequest: card_id={}, liters={} from {}",
-                    request.card_id, request.liters, addr
-                );
+    
+        Self::log_and_send_response(&mut stream, b"OK").await;
+    }
 
-                let msg = ServiceStationYPFMessage::RefuelRequest {
-                    op_code: 0,
-                    request,
-                    card_address: addr.clone(),
-                };
+    async fn find_available_pump(pumps: &Arc<Mutex<Vec<Addr<Pump>>>>) -> Option<Addr<Pump>> {
+         // Notify pumps and find an available one
+         let pumps = pumps.lock().unwrap().clone(); // Clone the data to avoid holding the lock
+         for pump in pumps.iter() {
+             let result = timeout(Duration::from_millis(10), pump.send(NotifyAvailability)).await;
 
-                pump_addr.do_send(msg);
-
-                if let Err(e) = Self::send_response(stream, b"OK") {
-                    error!("Failed to send OK to {}: {}", addr, e);
+             match result {
+                Ok(Ok(is_available)) if is_available => {
+                    info!("Pump {:?} is available and will handle the request.", pump);
+                    return Some(pump.clone()); // Return the available pump
+                }
+                Ok(Ok(_)) => {
+                    info!("Pump is not available.");
+                }
+                Ok(Err(e)) => {
+                    error!("Failed to send NotifyAvailability to pump: {}", e);
+                }
+                Err(_) => {
+                    info!("Pump {:?} did not respond in time.", pump);
                 }
             }
+        }
+        None
+    }
 
-            Ok(None) => {
-                error!("Client {} closed the connection", peer_addr);
-            }
-
-            Err(err_msg) => {
-                error!("{}", err_msg);
-                let _ = Self::send_response(stream, b"ERROR_PARSE");
-            }
+    async fn send_message_to_pump(
+        pump: Addr<Pump>,
+        msg: ServiceStationYPFMessage,
+    ) -> Result<(), String> {
+        match pump.send(msg).await {
+            Ok(_) => Ok(()),
+            Err(e) => Err(format!("Failed to send message to pump: {}", e)),
         }
     }
 
-    fn send_response(stream: &mut std::net::TcpStream, msg: &[u8]) -> std::io::Result<()> {
-        stream.write_all(msg)
+    pub async fn send_response(stream: &mut TcpStream, msg: &[u8]) -> std::io::Result<()> {
+        stream.write_all(msg).await
+    }
+
+    async fn log_and_send_response(stream: &mut TcpStream, msg: &[u8]) {
+        if let Err(e) = Self::send_response(stream, msg).await {
+            error!("Failed to send response: {}", e);
+        }
     }
 
     // receive fuelrequest -> read from stream, parse JSON into FuelRequest
     // returns Ok(Some((FuelRequest, peer_addr))) on success,
     // Ok(None) if client closed the connection (0 bytes),
     // Err(String) on read/parse error
-    fn receive_fuelrequest(
-        stream: &mut std::net::TcpStream,
+    pub async fn receive_fuelrequest(
+        stream: &mut TcpStream,
         peer_addr: &str,
     ) -> Result<Option<(FuelRequest, String)>, String> {
-        let mut buffer = [0u8; 4096];
+        let mut req_str = String::new();
+        if let Err(e) = stream.read_to_string(&mut req_str).await {
+            return Err(format!("Failed to read from stream: {}", e));
+        }
 
-        match stream.read(&mut buffer) {
-            Ok(bytes_read) if bytes_read > 0 => {
-                let req_str = String::from_utf8_lossy(&buffer[..bytes_read]);
+        info!("Raw message received from {}: {}", peer_addr, req_str);
 
-
-                if let Ok(request) = serde_json::from_str::<FuelRequest>(&req_str) {
-                    Ok(Some((request, peer_addr.to_string())))
-                } else {
-                    match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
-                        Ok(ServiceStationYPFMessage::RefuelRequest {
-                            op_code: _op,
-                            request,
-                            card_address,
-                        }) => Ok(Some((request, card_address))),
-                        Err(e) => Err(format!("Failed to parse request: {}\nRaw: {}", e, req_str)),
-                    }
-                }
+        match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
+            Ok(ServiceStationYPFMessage::RefuelRequest { op_code: _, request, card_address }) => {
+                info!(
+                    "Parsed RefuelRequest: company_id={}, card_id={}, liters={}, card_address={}",
+                    request.company_id, request.card_id, request.liters, card_address
+                );
+                Ok(Some((request, card_address)))
             }
-
-            Ok(_) => Ok(None), 
-
-            Err(e) => Err(format!("Failed reading from client {}: {}", peer_addr, e)),
+            Ok(ServiceStationYPFMessage::NotifyAvailability) | Ok(ServiceStationYPFMessage::ProcessPayment) => {
+                // Option 1: ignore these here, maybe log
+                info!("Received non-refuel message, ignoring for now");
+                Ok(None)
+            }
+            Err(e) => Err(format!("Failed to parse request: {}\nRaw: {}", e, req_str)),
         }
     }
 
@@ -247,8 +279,9 @@ impl Pump {
         }
 
         ctx.run_interval(Duration::from_secs(1), |actor, _ctx| {
-            info!("Pump is running and checking for messages with address {}", actor.address);
+            debug!("Pump is running and checking for messages with address {}", actor.address);
 
+            //pump receives request_mailboz
             if let Some(request) = actor.request_mailbox.pop_front() {
                 info!(
                     "Pump is processing request: Operation {}, Company {}, Card {}, Expense {}, Date {}",
@@ -258,6 +291,7 @@ impl Pump {
                     request.expense,
                     request.date
                 );
+                
                 actor.buffered_expenses.push_back(BufferedExpense {
                     company_id: request.company_id,
                     card_id: request.card_id,
@@ -304,18 +338,24 @@ impl Handler<ServiceStationYPFMessage> for Pump {
                     card_address,
                 });
             }
+            ServiceStationYPFMessage::NotifyAvailability => {
+                info!("Received NotifyAvailability message, no action taken.");
+            }
+            ServiceStationYPFMessage::ProcessPayment => {
+                info!("Received ProcessPayment message, no action taken.");
+            }
         }
     }
-}
+} 
 
 impl Handler<NotifyAvailability> for Pump {
-    type Result = ();
+    type Result = bool;
 
-    fn handle(&mut self, _msg: NotifyAvailability, _ctx: &mut Self::Context) {
+    fn handle(&mut self, _msg: NotifyAvailability, _ctx: &mut Self::Context) -> Self::Result {
         info!("Pump is now available.");
+        true
     }
 }
-
 // Handler to receive the actual bound address from the listener thread
 impl Handler<SetAddress> for Pump {
     type Result = ();
@@ -364,13 +404,14 @@ impl Handler<ProcessPayment> for Pump {
 
     fn handle(&mut self, msg: ProcessPayment, _ctx: &mut Self::Context) {
         debug!(
-            "Processing payment: Operation {}, Company {}, Card {}, Liters {}, Limit {}, Address {}",
+            "Processing payment: Operation {}, Company {}, Card {}, Liters {}, Limit {}, Address {}, is the leader? {}",
             msg.operation_code,
             msg.company_id,
             msg.card_id,
             msg.liters,
             msg.limit,
-            msg.card_address
+            msg.card_address,
+            self.is_leader
         );
 
         self.buffered_expenses.push_back(BufferedExpense {
@@ -380,18 +421,42 @@ impl Handler<ProcessPayment> for Pump {
             limit: msg.limit,
             card_address: msg.card_address.clone(),
         });
+
+        //crear expense
+        let expense = common::message::Expense {
+            company_id: msg.company_id,
+            card_id: msg.card_id,
+            total: (msg.liters as f64) * PRICEPERLITER,
+            date: "2025-16-11".to_string(), //TODO fecha
+        };
+
+        //mandar al lider
+        //pump.sendto mailbox delleader
+
+        // enviar al líder
+        if let Some(leader) = &self.service_station_address {
+            leader.do_send(expense);
+        } else {
+            error!("No leader_addr found! Cannot send expense to leader");
+        }
     }
 }
 
+//Leader
 impl Handler<Expense> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) {
         info!(
             "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
-            self.address, msg.company_id, msg.card_id, msg.total, msg.date
+            self.address, msg.company_id, msg.card_id, msg.total , msg.date
         );
 
         //TODO SEND TO ADMIN REGIONAL
+        if let Some(service_station_address) = self.service_station_address.as_ref() {
+            service_station_address.do_send(msg);
+        } else {
+            error!("No admin address found! Cannot send expense to admin.");
+        }
     }
 }
