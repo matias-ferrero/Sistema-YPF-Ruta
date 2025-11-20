@@ -44,6 +44,37 @@ impl RegionalAdmin {
     pub fn get_company(&self, company_id: u64) -> Option<&Addr<CompanyHandler>> {
         self.companys.get(&company_id)
     }
+
+    // Necesita un handler que reciba el gasto
+    fn send_payment(&mut self) -> Result<(), String> {
+        let company_id = 0;
+        let load_request;
+        match self.companys.get(&company_id) {    
+            Some(addr) => {
+                
+                // Enviar gasto al company handler.
+
+                let send_result; // Resultado del envio
+                match send_result {
+                    Ok(_) => {
+                        println!("Gasto enviado correctamente a Company ID {}", company_id);
+                        Ok(())
+                    }
+                    Err(e) => {
+                        let error_msg = format!("Fallo al enviar el gasto a Company ID {}: {:?}", company_id, e);
+                        eprintln!("{}", error_msg);
+                        Err(error_msg)
+                    }
+                }
+            }
+            
+            None => {
+                let error_msg = format!("Company Handler con ID {} no encontrado.", company_id);
+                eprintln!("{}", error_msg);
+                Err(error_msg)
+            }
+        }
+    }
 }
 
 impl Actor for RegionalAdmin {
