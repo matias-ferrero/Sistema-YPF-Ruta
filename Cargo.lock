@@ -311,8 +311,16 @@ dependencies = [
 name = "regional_admin"
 version = "0.1.0"
 dependencies = [
+ "actix",
+ "actix-rt",
+ "actix_async_handler",
  "common",
+ "company",
+ "serde",
+ "serde_json",
  "tokio",
+ "tokio-stream",
+ "tokio-util",
 ]
 
 [[package]]
