@@ -66,6 +66,41 @@ impl CompanyHandler {
         
         Ok(self.balance)
     }
+
+    pub fn get_card_limit(&self, card_id: u32) -> Result<f64, String> {
+        match self.cards.get(&card_id) {
+            Some(card) => {
+                Ok(card.saldo_actual)
+            }
+            
+            None => {
+                let error_msg = format!("Tarjeta ID {} no encontrada.", card_id);
+                Err(error_msg)
+            }
+        }
+    }
+
+    pub fn set_card_limit(&mut self, card_id: u32, mut new_limit: f64) -> Result<f64, String> {
+        if new_limit.is_nan() || new_limit < 0.0 {
+            return Err(format!("El nuevo saldo ({}) no es válido o es negativo.", new_limit));
+        }
+
+        match self.cards.get_mut(&card_id) {
+            Some(card) => {
+                if new_limit > self.balance {
+                    new_limit = self.balance;
+                }
+                card.saldo_actual = new_limit;
+                
+                Ok(new_limit)
+            }
+            
+            None => {
+                let error_msg = format!("Tarjeta ID {} no encontrada. No se pudo actualizar el saldo.", card_id);
+                Err(error_msg)
+            }
+        }
+    }
 }
 
 impl Actor for CompanyHandler {
