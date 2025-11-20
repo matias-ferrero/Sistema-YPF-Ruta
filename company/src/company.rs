@@ -4,8 +4,26 @@ use tokio::io::{BufReader, split};
 use tokio::net::TcpStream;
 use tokio_stream::wrappers::LinesStream;
 
+use std::collections::HashMap;
 use common::connection::{TcpMessage, TcpSender};
 use common::message::SendMessageToCompany;
+
+#[derive(Debug)]
+pub struct Gasto {
+    pub descripcion: String,
+    pub monto: f64,
+    pub timestamp: String, // O usar chrono::DateTime
+}
+
+// ----------------------------------------------------
+// 2. Struct para representar una Tarjeta (Card)
+// ----------------------------------------------------
+// (Este será el valor del HashMap)
+#[derive(Debug)]
+pub struct Card {
+    pub saldo_actual: f64, // El saldo disponible de la tarjeta
+    pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
+}
 
 // =========================
 // CompanyHandler Actor Definition
@@ -13,6 +31,8 @@ use common::message::SendMessageToCompany;
 pub struct CompanyHandler {
     company_id: Option<String>,
     tcp_sender: Addr<TcpSender>,
+    balance: f64,
+    cards: HashMap<u32, Card>,
 }
 
 impl CompanyHandler {
@@ -32,7 +52,19 @@ impl CompanyHandler {
         CompanyHandler {
             company_id: None,
             tcp_sender,
+            balance: 0.0,
+            cards: HashMap::new()
         }
+    }
+
+    pub fn add_balance(&mut self, amount: f64) -> Result<f64, String> {
+        if amount.is_nan() || amount < 0.0 {
+            return Err(format!("Monto de recarga inválido o no positivo: {}", amount));
+        }
+
+        self.balance += amount;
+        
+        Ok(self.balance)
     }
 }
 
@@ -41,8 +73,10 @@ impl Actor for CompanyHandler {
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         println!(
-            "[COMPANY {}] Actor detenido.",
-            self.company_id.as_deref().unwrap_or("UNKNOWN")
+            "[COMPANY {}] Actor detenido. Balance final: {}. Tarjetas gestionadas: {}.",
+            self.company_id.as_deref().unwrap_or("UNKNOWN"),
+            self.balance, // 💡 Usando account_balance
+            self.cards.len()       // 💡 Usando cards
         );
     }
 }
