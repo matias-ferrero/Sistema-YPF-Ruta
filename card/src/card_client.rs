@@ -1,11 +1,7 @@
 use actix::Actor;
-use common::constants::ADRESS_COMPANY;
-use common::constants::ADRESS_SERVICE_ESTATION;
-use common::constants::OpCodes;
+use common::constants::ADRESS_SERVICE_STATION;
 use common::message::FuelRequest;
-use common::message::SendMessageToCompany;
-use common::message::ServiceStationYPFMessage;
-use std::io::{self, Result, Write};
+use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
 
 use crate::card::Card;
 
@@ -23,77 +19,39 @@ impl CardClient {
     }
 
     pub async fn run(&self) -> Result<()> {
-        let card = Card::new(
-            self.company_id,
-            self.card_id,
-            ADRESS_COMPANY.to_string(),
-            ADRESS_SERVICE_ESTATION.to_string(),
-        );
+        let gas_pump_addr = self.choose_gas_pump()?;
+        println!("Gas pump chosen: {:?}", gas_pump_addr);
+
+        let card = Card::new(self.company_id, self.card_id, &gas_pump_addr)?;
         let card_addr = card.start();
         println!("Card actor started.");
 
         loop {
-            let new_limit: u32 = self.get_limit_from_company(&card_addr).await;
-            println!("Limite recibido: {:?}", new_limit);
-
-            let litros: u32 = self.get_liters_to_load()?;
-            println!("Litros a cargar: {:?}", litros);
-
-            self.send_refuel_request(&card_addr, new_limit, litros)?;
+            let liters: u32 = self.choose_liters_to_load()?;
+            println!("Liters to load: {:?}", liters);
+            self.send_refuel_request(&card_addr, liters);
+            // TODO: esperar la carga.
         }
     }
 
-    async fn get_limit_from_company(&self, card_addr: &actix::Addr<Card>) -> u32 {
-        match card_addr
-            .send(SendMessageToCompany::GetLimit {
-                op_code: OpCodes::GetLimit as u32,
-                card_id: self.card_id,
-            })
-            .await
-        {
-            Ok(Ok(limit)) => {
-                println!("Limit received from CompanyHandler: {}", limit);
-                limit
-            }
-            Ok(Err(error)) => {
-                println!(
-                    "Failed to get limit from CompanyHandler: {}. Using default limit of 5000.",
-                    error
-                );
-                5000
-            }
-            Err(error) => {
-                println!(
-                    "Failed to send message to Card actor: {}. Using default limit of 5000.",
-                    error
-                );
-                5000
-            }
-        }
+    fn choose_gas_pump(&self) -> Result<String> {
+        // TODO: elegir un surtidor desde una lista de surtidores disponibles.
+        return Ok(ADRESS_SERVICE_STATION.to_string());
     }
 
-    fn get_liters_to_load(&self) -> Result<u32> {
-        print!("Enter litros to load: ");
-        io::stdout().flush()?;
-        let mut litros = String::new();
-        io::stdin().read_line(&mut litros)?;
-        let litros: u32 = litros.trim().parse().map_err(|_| {
-            io::Error::new(io::ErrorKind::InvalidInput, "Invalid litros value entered")
-        })?;
-        Ok(litros)
+    fn choose_liters_to_load(&self) -> Result<u32> {
+        print!("Enter liters to load: ");
+        stdout().flush()?;
+        let mut liters = String::new();
+        stdin().read_line(&mut liters)?;
+        let liters: u32 = liters
+            .trim()
+            .parse()
+            .map_err(|_| Error::new(ErrorKind::InvalidInput, "Invalid liters value entered"))?;
+        Ok(liters)
     }
 
-    fn send_refuel_request(
-        &self,
-        card_addr: &actix::Addr<Card>,
-        limit: u32,
-        liters: u32,
-    ) -> Result<()> {
-        card_addr.do_send(ServiceStationYPFMessage::RefuelRequest {
-            op_code: OpCodes::RefuelRequest as u32,
-            request: FuelRequest::new(self.company_id, self.card_id, liters, limit),
-            card_address: ADRESS_SERVICE_ESTATION.to_string(),
-        });
-        Ok(())
+    fn send_refuel_request(&self, card_addr: &actix::Addr<Card>, liters: u32) {
+        card_addr.do_send(FuelRequest::new(self.company_id, self.card_id, liters));
     }
 }

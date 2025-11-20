@@ -2,6 +2,7 @@ use std::env;
 
 mod card;
 mod card_client;
+mod card_tcp_protocol;
 use card_client::CardClient;
 
 #[actix_rt::main]
