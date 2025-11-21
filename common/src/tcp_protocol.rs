@@ -56,7 +56,9 @@ impl TCPProtocol {
         MsgType::from_u8(op_code)
     }
 
-    pub async fn receive_msg_from_reader<T: DeserializeOwned>(reader: &mut OwnedReadHalf) -> Result<T> {
+    pub async fn receive_msg_from_reader<T: DeserializeOwned>(
+        reader: &mut OwnedReadHalf,
+    ) -> Result<T> {
         let mut len_buffer = [0u8; 4];
         reader.read_exact(&mut len_buffer).await?;
         let msg_len = u32::from_be_bytes(len_buffer) as usize;

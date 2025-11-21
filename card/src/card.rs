@@ -128,7 +128,8 @@ impl Handler<FuelRequest> for Card {
 
         if let Some(mut writer) = self.tcp_writer.take() {
             let fut = async move {
-                let result = TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &msg).await;
+                let result =
+                    TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &msg).await;
                 (writer, result)
             }
             .into_actor(self)
