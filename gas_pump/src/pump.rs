@@ -1,10 +1,11 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::PRICEPERLITER;
-use common::message::Expense;
-use common::message::{FuelRequest, ServiceStationYPFMessage};
+use common::message::{Expense};
+use common::message::{FuelRequest, ServiceStationYPFMessage,MessagesPump};
 use common::message::{
     NotifyAvailability, ProcessPayment, SelectServiceStation, SetAddress, Start,
 };
+
 use log::{debug, error, info};
 use tokio::net::UdpSocket;
 use tokio::time::timeout;
@@ -144,21 +145,29 @@ impl Pump {
     ) -> Result<(), String> {
         match Self::receive_fuelrequest(buffer, peer_addr).await {
             Ok(Some((request, card_address))) => {
-                let address = Self::find_available_pump(&pumps).await;
+                info!(
+                    "Received RefuelRequest: company_id={}, card_id={}, liters={}",
+                    request.company_id, request.card_id, request.liters
+                );
 
-                if let Some(pump) = address {
+                // Find an available pump first
+                if let Some(pump) = Self::find_available_pump(&pumps).await {
                     if let Err(e) = Self::send_message_to_pump(
                         pump,
-                        ServiceStationYPFMessage::RefuelRequest {
-                            op_code: 0, //TODO CODE
-                            request,
-                            card_address,
+                        MessagesPump::ProcessPayment {
+                            operation_code: 0,
+                            company_id: request.company_id,
+                            card_id: request.card_id,
+                            liters: request.liters,
+                            card_address: card_address.clone(),
                         },
                     )
                     .await
                     {
                         error!("Failed to send message to pump: {}", e);
                     }
+                } else {
+                    error!("No available pump found to handle the request.");
                 }
             }
             Ok(None) => {
@@ -177,7 +186,7 @@ impl Pump {
         } else {
             error!("Failed to parse peer address: {}", peer_addr);
         }
-           
+
         Ok(())
     }
 
@@ -207,7 +216,7 @@ impl Pump {
 
     async fn send_message_to_pump(
         pump: Addr<Pump>,
-        msg: ServiceStationYPFMessage,
+        msg: MessagesPump,
     ) -> Result<(), String> {
         match pump.send(msg).await {
             Ok(_) => Ok(()),
@@ -223,20 +232,22 @@ impl Pump {
         info!("Raw message received from {}: {}", peer_addr, req_str);
 
         match serde_json::from_str::<ServiceStationYPFMessage>(&req_str) {
-            Ok(ServiceStationYPFMessage::RefuelRequest { op_code: _, request, card_address }) => {
+            Ok(ServiceStationYPFMessage::RefuelRequest { op_code, request, card_address }) => {
+            let request = FuelRequest {
+                company_id: request.company_id,
+                card_id: request.card_id,
+                liters: request.liters,
+            };
                 info!(
-                    "Parsed RefuelRequest: company_id={}, card_id={}, liters={}, card_address={}",
+                    "ProcessPayment: company_id={}, card_id={}, liters={}, card_address={}",
                     request.company_id, request.card_id, request.liters, card_address
                 );
                 Ok(Some((request, card_address)))
             }
-            Ok(ServiceStationYPFMessage::NotifyAvailability) | Ok(ServiceStationYPFMessage::ProcessPayment) => {
-                info!("Received non-refuel message, ignoring for now");
-                Ok(None)
+            Err(e) => Err(format!("Failed to parse request: {}", e)),
             }
-            Err(e) => Err(format!("Failed to parse request: {}\nRaw: {}", e, req_str)),
         }
-    }
+    
 
     async fn connect(address: &str) -> std::io::Result<tokio::net::TcpListener> {
         tokio::net::TcpListener::bind(address).await
@@ -269,6 +280,28 @@ impl Pump {
             }
         });
     }
+
+    async fn send_message_to_card(card_address: String, expense: common::message::Expense) {
+        // Send to the card
+        if let Ok(card_socket_addr) = card_address.parse::<std::net::SocketAddr>() {
+            let udp_socket = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
+                Ok(socket) => socket,
+                Err(e) => {
+                    error!("Failed to bind UDP socket: {}", e);
+                    return;
+                }
+            }; // Bind to any available port
+            let serialized_expense = serde_json::to_string(&expense).unwrap();
+
+            if let Err(e) = udp_socket.send_to(serialized_expense.as_bytes(), card_socket_addr).await {
+                error!("Failed to send expense to card {}: {}", card_socket_addr, e);
+            } else {
+                info!("Sent expense to card at {}", card_socket_addr);
+            }
+        } else {
+            error!("Invalid card address: {}", card_address);
+        }
+    }
 }
 
 impl Handler<SelectServiceStation> for Pump {
@@ -279,38 +312,59 @@ impl Handler<SelectServiceStation> for Pump {
     }
 }
 
-// Handle incoming messages from the service station (RefuelRequest)
-impl Handler<ServiceStationYPFMessage> for Pump {
-    type Result = ();
 
-    fn handle(&mut self, msg: ServiceStationYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
+impl Handler<MessagesPump> for Pump {
+    type Result = Option<String>;
+
+    fn handle(&mut self, msg: MessagesPump, ctx: &mut Self::Context) -> Self::Result {
         match msg {
-            ServiceStationYPFMessage::RefuelRequest {
-                op_code: _op,
-                request,
-                card_address,
-            } => {
-                info!(
-                    "Pump actor received RefuelRequest: company={}, card={}, liters={} addr={}",
-                    request.company_id, request.card_id, request.liters, card_address
-                );
-
-                self.buffered_expenses.push_back(BufferedExpense {
-                    company_id: request.company_id,
-                    card_id: request.card_id,
-                    liters: request.liters,
-                    card_address,
+            MessagesPump::SelectServiceStation => {
+                info!("Received SelectServiceStation message.");
+                ctx.address().do_send(SelectServiceStation);
+                None
+            }
+            MessagesPump::NotifyAvailability => {
+                info!("Received NotifyAvailability message.");
+                ctx.address().do_send(NotifyAvailability);
+                None
+            }
+            MessagesPump::Start => {
+                info!("Received Start message.");
+                ctx.address().do_send(Start);
+                None
+            }
+            MessagesPump::ProcessPayment { .. } => {
+                info!("Received ProcessPayment message.");
+                ctx.address().do_send(ProcessPayment {
+                    operation_code: 0, // TOO
+                    company_id: 0,     // Replace with appropriate value
+                    card_id: 0,        // Replace with appropriate value
+                    liters: 0,         // Replace with appropriate value
+                    card_address: String::new(), // Replace with appropriate value
                 });
+                None
             }
-            ServiceStationYPFMessage::NotifyAvailability => {
-                info!("Received NotifyAvailability message, no action taken.");
+            MessagesPump::Expense { .. } => {
+                info!("Received Expense message.");
+                let expense = Expense {
+                    company_id: 0, // TODO
+                    card_id: 0,    // Replace with appropriate value
+                    total: 0.0,    // Replace with appropriate value
+                    date: String::new(), // Replace with appropriate value
+                };
+                ctx.address().do_send(expense);
+                None
             }
-            ServiceStationYPFMessage::ProcessPayment => {
-                info!("Received ProcessPayment message, no action taken.");
+            MessagesPump::SetAddress { .. } => {
+                info!("Received SetAddress message.");
+                //TODO
+                None
             }
+
         }
     }
-} 
+}
+
 
 impl Handler<NotifyAvailability> for Pump {
     type Result = bool;
@@ -349,7 +403,7 @@ impl Handler<Start> for Pump {
             if !*leader_assigned {
                 self.is_leader = true;
                 *leader_assigned = true;
-                info!("This pump became leader; listener will report bound address shortly.");
+                info!("This pump became the leader. The listener will report the bound address shortly.");
             }
         }
 
@@ -394,28 +448,38 @@ impl Handler<ProcessPayment> for Pump {
 
         // enviar al líder
         if let Some(leader) = &self.service_station_address {
-            leader.do_send(expense);
+            info!("Sending expense to leader pump: Company {}, Card {}, Total {}, Date {}",
+                expense.company_id, expense.card_id, expense.total, expense.date);
+            leader.do_send(expense.clone());
         } else {
             error!("No leader_addr found! Cannot send expense to leader");
         }
-    }
-}
-
-//Leader
-impl Handler<Expense> for Pump {
-    type Result = ();
-
-    fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) {
-        info!(
-            "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
-            self.address, msg.company_id, msg.card_id, msg.total , msg.date
-        );
-
-        //TODO SEND TO ADMIN REGIONAL
-        if let Some(service_station_address) = self.service_station_address.as_ref() {
-            service_station_address.do_send(msg);
-        } else {
-            error!("No admin address found! Cannot send expense to admin.");
+        // enviar a la tarjeta
+        tokio::spawn(Self::send_message_to_card(msg.card_address.clone(), expense));
         }
     }
-}
+ 
+
+
+    //Leader
+    impl Handler<Expense> for Pump {
+        type Result = ();
+
+        fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) {
+            info!(
+                "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
+                self.address, msg.company_id, msg.card_id, msg.total , msg.date
+            );
+
+            //TODO SEND TO ADMIN REGIONAL
+            if let Some(service_station_address) = self.service_station_address.as_ref() {
+                match service_station_address.try_send(msg) {
+                    Ok(_) => info!("Expense successfully sent to admin."),
+                    Err(e) => error!("Failed to send expense to admin: {}", e),
+                }
+            } else {
+                error!("No admin address found! Cannot send expense to admin.");
+            }
+        }
+    }
+

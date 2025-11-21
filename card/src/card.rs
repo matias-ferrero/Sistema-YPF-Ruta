@@ -1,3 +1,4 @@
+use actix::Message;
 use actix::{Actor, Context, Handler};
 use common::message::{SendMessageToCompany, ServiceStationYPFMessage};
 use std::{
@@ -66,7 +67,7 @@ impl Handler<ServiceStationYPFMessage> for Card {
 
             if let Ok(serialized) = serde_json::to_vec(&msg) {
                 if let Err(e) =
-                    Self::log_and_send_response(&socket, &serialized, &terminal_ypf_address).await
+                    Card::log_and_send_response(&socket, &serialized, &terminal_ypf_address).await
                 {
                     println!("Failed to send message to {}: {}", terminal_ypf_address, e);
                 } else {

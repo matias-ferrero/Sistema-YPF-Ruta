@@ -41,6 +41,8 @@ impl CardClient {
 
             self.send_refuel_request(&card_addr, litros, address)
                 .await?;
+
+            //receive response from incognito address
         }
     }
 
