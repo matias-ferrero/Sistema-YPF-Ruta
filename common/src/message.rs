@@ -51,7 +51,7 @@ impl FuelComplete {
 ----------------------------------------------
 */
 
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize, Deserialize, Debug)]
 pub enum MsgType {
     FuelRequest,
     FuelComplete,

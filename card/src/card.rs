@@ -1,62 +1,38 @@
-use actix::{Actor, AsyncContext, Context, Handler};
+use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, WrapFuture};
 use common::message::{FuelComplete, FuelRequest, GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use std::io::Result;
-use std::thread;
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
 #[allow(dead_code)]
 pub struct Card {
     company_id: u32,
     card_id: u32,
+    gas_pump_address: String,
     card_address: String,
-    tcp_protocol: TCPProtocol,
     fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
+    tcp_writer: Option<OwnedWriteHalf>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 
 impl Card {
-    pub fn new( 
+    pub fn new(
         company_id: u32,
         card_id: u32,
-        gas_pump_addr: &str,
+        gas_pump_address: &str,
         fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
     ) -> Result<Self> {
-        let tcp_protocol = TCPProtocol::new(gas_pump_addr)?;
-
         Ok(Self {
             company_id,
             card_id,
+            gas_pump_address: gas_pump_address.to_string(),
             card_address: format!("{}:{}", "127.0.0.1", card_id + 20000),
-            tcp_protocol,
             fuel_complete_sender,
+            tcp_writer: None,
+            reader_task_cancel_token: None,
         })
-    }
-
-    pub fn start_listener(&mut self, ctx: &mut Context<Self>) -> Result<()> {
-        let mut tcp_protocol_clone = self.tcp_protocol.try_clone()?;
-        let card_addr_clone = ctx.address();
-
-        thread::spawn(move || loop {
-            match tcp_protocol_clone.receive_msg_type() {
-                Ok(msg_type) => match msg_type {
-                    MsgType::FuelComplete => match tcp_protocol_clone.receive_msg::<GasPumpYPFMessage>()
-                    {
-                        Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
-                            let fuel_complete = FuelComplete { request, success };
-                            card_addr_clone.do_send(fuel_complete);
-                        }
-                        _ => eprintln!("Unexpected message format for FuelComplete"),
-                    },
-                    _ => eprintln!("Unexpected MsgType received"),
-                },
-                Err(e) => {
-                    eprintln!("Error receiving message: {}", e);
-                    break;
-                }
-            }
-        });
-
-        Ok(())
     }
 }
 
@@ -64,28 +40,113 @@ impl Actor for Card {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        if let Err(e) = self.start_listener(ctx) {
-            eprintln!("Failed to start listener: {}", e);
+        let gas_pump_address = self.gas_pump_address.clone();
+
+        let fut = async move { TCPProtocol::new(&gas_pump_address).await }
+            .into_actor(self)
+            .map(|result, actor, ctx| match result {
+                Ok(tcp_protocol) => {
+                    let (mut reader, writer) = tcp_protocol.into_split();
+                    actor.tcp_writer = Some(writer);
+
+                    let cancel_token = CancellationToken::new();
+                    actor.reader_task_cancel_token = Some(cancel_token.clone());
+
+                    let card_addr = ctx.address();
+
+                    tokio::spawn(async move {
+                        loop {
+                            tokio::select! {
+                                _ = cancel_token.cancelled() => {
+                                    println!("Card reader task cancelled gracefully");
+                                    break;
+                                }
+
+                                msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                                    match msg_type_result {
+                                        Ok(msg_type) => match msg_type {
+                                            MsgType::FuelComplete => {
+                                                match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut reader).await {
+                                                    Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
+                                                        let fuel_complete = FuelComplete { request, success };
+                                                        card_addr.do_send(fuel_complete);
+                                                    }
+                                                    Ok(_) => {
+                                                        eprintln!("Unexpected message variant for FuelComplete");
+                                                    }
+                                                    Err(e) => {
+                                                        eprintln!("Error parsing FuelComplete: {}", e);
+                                                        break;
+                                                    }
+                                                }
+                                            }
+                                            _ => {
+                                                eprintln!("Unexpected MsgType received: {:?}", msg_type);
+                                            }
+                                        },
+                                        Err(e) => {
+                                            eprintln!("Connection to gas pump closed: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        println!("Card TCP reader task terminated");
+                    });
+                }
+                Err(e) => {
+                    eprintln!("Failed to connect to gas pump at {}: {}", actor.gas_pump_address, e);
+                    eprintln!("Card actor will continue running but cannot send requests");
+                }
+            });
+
+        ctx.spawn(fut);
+    }
+
+    fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
+        if let Some(token) = &self.reader_task_cancel_token {
+            token.cancel();
+            println!("Cancelling Card reader task...");
         }
+        actix::Running::Stop
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        println!("Card actor stopped");
     }
 }
 
 impl Handler<FuelRequest> for Card {
     type Result = ();
 
-    fn handle(&mut self, request: FuelRequest, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(&mut self, request: FuelRequest, ctx: &mut Self::Context) -> Self::Result {
         let msg = GasPumpYPFMessage::FuelRequest {
             request,
             card_address: self.card_address.clone(),
         };
 
-        match self.tcp_protocol.send(MsgType::FuelRequest, &msg) {
-            Ok(()) => {
-                println!("Gas pump acknowledged request");
+        if let Some(mut writer) = self.tcp_writer.take() {
+            let fut = async move {
+                let result = TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &msg).await;
+                (writer, result)
             }
-            Err(e) => {
-                eprintln!("Failed to send FuelRequest to gas pump: {}", e);
-            }
+            .into_actor(self)
+            .map(|(writer, result), actor, _ctx| {
+                actor.tcp_writer = Some(writer);
+                match result {
+                    Ok(()) => {
+                        println!("FuelRequest sent to gas pump");
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to send FuelRequest to gas pump: {}", e);
+                    }
+                }
+            });
+
+            ctx.spawn(fut);
+        } else {
+            eprintln!("TCP writer not available");
         }
     }
 }
