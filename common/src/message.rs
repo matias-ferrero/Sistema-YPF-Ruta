@@ -34,15 +34,17 @@ pub struct FuelComplete {
     pub company_id: u32,
     pub card_id: u32,
     pub liters: u32,
+    pub success: bool,
 }
 
 #[allow(dead_code)]
 impl FuelComplete {
-    pub fn new(company_id: u32, card_id: u32, liters: u32) -> Self {
+    pub fn new(company_id: u32, card_id: u32, liters: u32, success: bool) -> Self {
         Self {
             company_id,
             card_id,
             liters,
+            success,
         }
     }
 }

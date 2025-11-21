@@ -80,13 +80,20 @@ impl CardClient {
     async fn waiting_for_charge_completion(&self, rx: &mut mpsc::UnboundedReceiver<FuelComplete>) {
         match rx.recv().await {
             Some(fuel_complete) => {
-                println!(
-                    "✅ Charge completed: card_id={}, liters={}",
-                    fuel_complete.card_id, fuel_complete.liters
-                );
+                if fuel_complete.success {
+                    println!(
+                        "✅ Charge completed: card_id={}, liters={}",
+                        fuel_complete.card_id, fuel_complete.liters
+                    );
+                } else {
+                    eprintln!(
+                        "❌ Charge failed: card_id={}, liters={}",
+                        fuel_complete.card_id, fuel_complete.liters
+                    );
+                }
             }
             None => {
-                eprintln!("❌ Failed to receive charge completion notification");
+                eprintln!("Failed to receive charge completion notification");
             }
         }
     }
