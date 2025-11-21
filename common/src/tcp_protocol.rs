@@ -1,17 +1,17 @@
 use serde::Serialize;
 use std::{
-    io::{Error, ErrorKind, Read, Result, Write},
+    io::{Error, Read, Result, Write},
     net::TcpStream,
 };
 
-pub struct CardTCPProtocol {
+pub struct TCPProtocol {
     stream: TcpStream,
 }
 
-impl CardTCPProtocol {
-    pub fn new(gas_pump_addr: &str) -> Result<Self> {
+impl TCPProtocol {
+    pub fn new(addr: &str) -> Result<Self> {
         Ok(Self {
-            stream: TcpStream::connect(gas_pump_addr)?,
+            stream: TcpStream::connect(addr)?,
         })
     }
 
@@ -21,8 +21,7 @@ impl CardTCPProtocol {
     }
 
     fn serialize<T: Serialize>(&self, msg: &T) -> Result<String> {
-        serde_json::to_string(msg)
-            .map_err(|e| Error::new(ErrorKind::Other, format!("Serialization error: {}", e)))
+        serde_json::to_string(msg).map_err(|e| Error::other(format!("Serialization error: {}", e)))
     }
 
     fn send_message(&mut self, message: &str) -> Result<String> {

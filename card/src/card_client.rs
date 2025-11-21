@@ -1,7 +1,8 @@
-use actix::Actor;
+use actix::{Actor, Addr};
 use common::constants::ADRESS_SERVICE_STATION;
-use common::message::FuelRequest;
+use common::message::{FuelComplete, FuelRequest};
 use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
+use tokio::sync::mpsc;
 
 use crate::card::Card;
 
@@ -20,23 +21,44 @@ impl CardClient {
 
     pub async fn run(&self) -> Result<()> {
         let gas_pump_addr = self.choose_gas_pump()?;
-        println!("Gas pump chosen: {:?}", gas_pump_addr);
+        println!("⛽ Gas pump chosen: {:?}", gas_pump_addr);
 
-        let card = Card::new(self.company_id, self.card_id, &gas_pump_addr)?;
+        let (tx, mut rx) = mpsc::unbounded_channel::<FuelComplete>();
+
+        let card = Card::new(self.company_id, self.card_id, &gas_pump_addr, tx)?;
         let card_addr = card.start();
-        println!("Card actor started.");
 
         loop {
             let liters: u32 = self.choose_liters_to_load()?;
-            println!("Liters to load: {:?}", liters);
-            self.send_refuel_request(&card_addr, liters);
-            // TODO: esperar la carga.
+
+            self.send_fuel_request(&card_addr, liters);
+            self.waiting_for_charge_completion(&mut rx).await;
+
+            let continue_ = self.ask_user_continue()?;
+            if !continue_ {
+                println!("Exiting Card Client.");
+                break;
+            }
         }
+
+        Ok(())
     }
 
     fn choose_gas_pump(&self) -> Result<String> {
-        // TODO: elegir un surtidor desde una lista de surtidores disponibles.
-        return Ok(ADRESS_SERVICE_STATION.to_string());
+        // TODO: Print list of available gas pumps
+        print!(
+            "Enter gas pump address (default: {}): ",
+            ADRESS_SERVICE_STATION
+        );
+        stdout().flush()?;
+        let mut addr = String::new();
+        stdin().read_line(&mut addr)?;
+        let addr = addr.trim();
+        if addr.is_empty() {
+            Ok(ADRESS_SERVICE_STATION.to_string())
+        } else {
+            Ok(addr.to_string())
+        }
     }
 
     fn choose_liters_to_load(&self) -> Result<u32> {
@@ -51,7 +73,30 @@ impl CardClient {
         Ok(liters)
     }
 
-    fn send_refuel_request(&self, card_addr: &actix::Addr<Card>, liters: u32) {
+    fn send_fuel_request(&self, card_addr: &Addr<Card>, liters: u32) {
         card_addr.do_send(FuelRequest::new(self.company_id, self.card_id, liters));
+    }
+
+    async fn waiting_for_charge_completion(&self, rx: &mut mpsc::UnboundedReceiver<FuelComplete>) {
+        match rx.recv().await {
+            Some(fuel_complete) => {
+                println!(
+                    "✅ Charge completed: card_id={}, liters={}",
+                    fuel_complete.card_id, fuel_complete.liters
+                );
+            }
+            None => {
+                eprintln!("❌ Failed to receive charge completion notification");
+            }
+        }
+    }
+
+    fn ask_user_continue(&self) -> Result<bool> {
+        print!("Do you want to make another fuel request? (y/n): ");
+        stdout().flush()?;
+        let mut response = String::new();
+        stdin().read_line(&mut response)?;
+        let response = response.trim().to_lowercase();
+        Ok(response == "y")
     }
 }

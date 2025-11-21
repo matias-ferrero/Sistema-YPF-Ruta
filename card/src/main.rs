@@ -2,8 +2,6 @@ use std::env;
 
 mod card;
 mod card_client;
-mod card_tcp_protocol;
-mod message;
 use card_client::CardClient;
 
 #[actix_rt::main]
@@ -17,7 +15,7 @@ async fn main() {
     let company_id: u32 = match args[1].parse() {
         Ok(id) => id,
         Err(_) => {
-            eprintln!("Error: ID Empresa must be a valid number");
+            eprintln!("Error: Company ID must be a valid number");
             return;
         }
     };
@@ -25,7 +23,7 @@ async fn main() {
     let card_id: u32 = match args[2].parse() {
         Ok(id) => id,
         Err(_) => {
-            eprintln!("Error: ID Tarjeta must be a valid number");
+            eprintln!("Error: Card ID must be a valid number");
             return;
         }
     };
