@@ -2,8 +2,8 @@ use actix::Actor;
 use common::constants::ADDRESS_COMPANY;
 use common::constants::OpCodes;
 use common::message::FuelRequest;
+use common::message::MessagesPump;
 use common::message::SendMessageToCompany;
-use common::message::ServiceStationYPFMessage;
 use std::io::{self, Result, Write};
 use tokio::net::UdpSocket;
 
@@ -98,7 +98,7 @@ impl CardClient {
         );
 
         let socket = UdpSocket::bind("0.0.0.0:0").await?;
-        let message = ServiceStationYPFMessage::RefuelRequest {
+        let message = MessagesPump::RefuelRequest {
             op_code: OpCodes::RefuelRequest as u32,
             request: FuelRequest::new(self.company_id, self.card_id, liters),
             card_address: card_address.to_string(),

@@ -1,6 +1,6 @@
 use actix::Message;
 use actix::{Actor, Context, Handler};
-use common::message::{SendMessageToCompany, ServiceStationYPFMessage};
+use common::message::{MessagesPump, SendMessageToCompany};
 use std::{
     io::{Read, Write},
     net::TcpStream,
@@ -51,10 +51,10 @@ impl Actor for Card {
     type Context = Context<Self>;
 }
 
-impl Handler<ServiceStationYPFMessage> for Card {
+impl Handler<MessagesPump> for Card {
     type Result = ();
 
-    fn handle(&mut self, msg: ServiceStationYPFMessage, _ctx: &mut Self::Context) -> Self::Result {
+    fn handle(&mut self, msg: MessagesPump, _ctx: &mut Self::Context) -> Self::Result {
         let terminal_ypf_address = self.terminal_ypf_address.clone();
         tokio::spawn(async move {
             let socket = match UdpSocket::bind("0.0.0.0:0").await {
