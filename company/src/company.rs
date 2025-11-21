@@ -11,6 +11,7 @@ use common::message::SendMessageToCompany;
 #[derive(Debug, Clone)]
 pub struct Gasto {
     pub descripcion: String,
+    pub card_id: u32,
     pub monto: f64,
     pub timestamp: String, // O usar chrono::DateTime
 }
@@ -118,6 +119,31 @@ impl CompanyHandler {
             consolidated_expenses.extend(cloned_expenses);
         }
         consolidated_expenses
+    }
+
+    pub fn process_transaction(&mut self, new_gasto: Gasto) -> Result<(), String> {
+        let amount = new_gasto.monto;
+
+        if amount.is_nan() || amount <= 0.0 || amount > self.balance {
+            return Err(format!("Monto de la transacción inválido o no positivo: {}", amount));
+        }
+
+        let card = match self.cards.get_mut(&new_gasto.card_id) {
+            Some(card) => card,
+            None => {
+                return Err(format!("Tarjeta ID {} no encontrada para procesar el gasto.", new_gasto.card_id));
+            }
+        };
+
+        if card.saldo_actual < amount {
+            return Err(format!("Limite superado! No podes gastar mas de {}.", card.saldo_actual));
+        }
+
+        card.saldo_actual -= amount;
+        self.balance -= amount; 
+        card.gastos_recientes.push(new_gasto);
+
+        Ok(())
     }
 }
 
