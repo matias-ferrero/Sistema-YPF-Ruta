@@ -36,6 +36,7 @@ pub struct FuelComplete {
     pub liters: u32,
 }
 
+#[allow(dead_code)]
 impl FuelComplete {
     pub fn new(company_id: u32, card_id: u32, liters: u32) -> Self {
         Self {
