@@ -57,6 +57,17 @@ pub enum MsgType {
     FuelComplete,
 }
 
+impl MsgType {
+    #[allow(dead_code)]
+    pub fn from_u8(value: u8) -> std::io::Result<Self> {
+        match value {
+            0 => Ok(MsgType::FuelRequest),
+            1 => Ok(MsgType::FuelComplete),
+            _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
+        }
+    }
+}
+
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub enum GasPumpYPFMessage {
