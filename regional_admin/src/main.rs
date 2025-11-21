@@ -1,4 +1,4 @@
-use common::constants::ADRESS_COMPANY;
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use std::env;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
@@ -13,7 +13,7 @@ async fn main() {
     }
 
     let regional_id = &args[1];
-    let addr = ADRESS_COMPANY;
+    let addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
 
     println!("[REG ADMIN] Conectandose a {}", addr);
 
@@ -32,9 +32,10 @@ async fn main() {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
 
-    // se envia solo el regional_id como primera línea
-    writer.write_all(regional_id.as_bytes()).await.unwrap();
-    writer.write_all(b"\n").await.unwrap();
+    // primero se envia solo el msj "REGIONAL"
+    // luego se envia el regional_id
+    let msg = format!("REGIONAL {}\n", regional_id);
+    writer.write_all(msg.as_bytes()).await.unwrap();
     writer.flush().await.unwrap();
 
     println!("[REG ADMIN] Enviado regional_id inicial: {}", regional_id);

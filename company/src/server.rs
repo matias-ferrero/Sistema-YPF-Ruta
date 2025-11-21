@@ -1,19 +1,23 @@
-use actix::prelude::*;
-use tokio::net::TcpListener;
-
 use crate::company::CompanyHandler;
+use crate::regional::RegionalAdminHandler;
+use crate::registry::RegistryActor;
+use actix::prelude::*;
+use tokio::io::AsyncBufReadExt;
+use tokio::net::TcpListener;
 
 #[allow(dead_code)]
 pub struct Server {
     address: String,
-    // companies: HashMap<String, Addr<CompanyHandler>>, // posible mapa empresas
-    // regs_admins: Hashmap<String, Addr<RegAdminHandler>>, // posible mapa admins
+    registry: Addr<RegistryActor>,
 }
 
 impl Server {
     pub fn new(addr: &str) -> Self {
+        let registry = RegistryActor::new().start();
+
         Server {
             address: addr.to_string(),
+            registry,
         }
     }
 
@@ -29,14 +33,46 @@ impl Server {
                 Ok((stream, addr)) => {
                     println!("[SERVER] Conexión entrante de {}", addr);
 
-                    CompanyHandler::create(move |ctx| CompanyHandler::new(stream, ctx));
+                    let registry = self.registry.clone();
 
-                    // let actor = CompanyHandler::new(stream);
-                    // let addr = actor.start();
+                    actix_rt::spawn(async move {
+                        // leo la primera línea para saber qué tipo de conexion es
+                        let mut reader = tokio::io::BufReader::new(stream);
+                        let mut first_line = String::new();
 
-                    // TODO: pensar
-                    // si hago un HashMap global guardando las addreses de
-                    // cada actor para notificarle cosas ?? me sirve?
+                        if reader.read_line(&mut first_line).await.is_err() {
+                            println!("Error leyendo tipo de cliente");
+                            return;
+                        }
+
+                        let parts: Vec<&str> = first_line.split_whitespace().collect();
+                        if parts.len() < 2 {
+                            println!("Conexión inválida, faltó ID");
+                            return;
+                        }
+                        let connect_type = parts[0];
+                        let id = parts[1].to_string();
+
+                        let stream = reader.into_inner();
+
+                        match connect_type {
+                            "COMPANY" => {
+                                CompanyHandler::create(|ctx| {
+                                    CompanyHandler::new(stream, ctx, registry.clone(), id)
+                                });
+                            }
+
+                            "REGIONAL" => {
+                                RegionalAdminHandler::create(|ctx| {
+                                    RegionalAdminHandler::new(stream, ctx, registry.clone(), id)
+                                });
+                            }
+
+                            _ => {
+                                println!("Tipo desconocido: {}", connect_type);
+                            }
+                        }
+                    });
                 }
 
                 Err(e) => {

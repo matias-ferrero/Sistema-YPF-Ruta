@@ -1,12 +1,14 @@
-use common::constants::ADRESS_COMPANY;
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use company::server::Server;
 
 #[actix_rt::main]
 async fn main() {
     println!("[SERVER] Iniciando sistema...");
-    let server = Server::new(ADRESS_COMPANY);
+
+    let server = Server::new(format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT).as_str());
 
     println!("[SERVER] Listener iniciado. Press Ctrl+C to stop.");
+
     actix_rt::spawn(async move {
         server.start_listener().await;
     });

@@ -1,4 +1,4 @@
-use actix::{Actor, Addr, Context, StreamHandler};
+/*use actix::{Actor, Addr, Context, StreamHandler};
 use tokio::io::AsyncBufReadExt;
 use tokio::io::{BufReader, split};
 use tokio::net::TcpStream;
@@ -40,7 +40,7 @@ impl RegionalAdmin {
     pub fn register_handler(&mut self, company_id: u64, handler_addr: Addr<CompanyHandler>) {
         self.companys.insert(company_id, handler_addr);
     }
-    
+
     pub fn get_company(&self, company_id: u64) -> Option<&Addr<CompanyHandler>> {
         self.companys.get(&company_id)
     }
@@ -49,9 +49,9 @@ impl RegionalAdmin {
     fn send_payment(&mut self) -> Result<(), String> {
         let company_id = 0;
         let load_request;
-        match self.companys.get(&company_id) {    
+        match self.companys.get(&company_id) {
             Some(addr) => {
-                
+
                 // Enviar gasto al company handler.
 
                 let send_result; // Resultado del envio
@@ -67,7 +67,7 @@ impl RegionalAdmin {
                     }
                 }
             }
-            
+
             None => {
                 let error_msg = format!("Company Handler con ID {} no encontrado.", company_id);
                 eprintln!("{}", error_msg);
@@ -82,11 +82,12 @@ impl Actor for RegionalAdmin {
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         /**
-         * TODO: 
-         * 
-         * Avisar al server del cierre. 
-         * 
+         * TODO:
+         *
+         * Avisar al server del cierre.
+         *
          * Cerrar sockets.
-         * */  
+         * */
     }
 }
+*/

@@ -1,12 +1,13 @@
-use actix::{Actor, Addr, Context, StreamHandler};
+use actix::{Actor, Addr, AsyncContext, Context, StreamHandler};
 use tokio::io::AsyncBufReadExt;
 use tokio::io::{BufReader, split};
 use tokio::net::TcpStream;
 use tokio_stream::wrappers::LinesStream;
 
-use std::collections::HashMap;
+use crate::registry::{RegisterCompany, RegistryActor};
 use common::connection::{TcpMessage, TcpSender};
 use common::message::SendMessageToCompany;
+use std::collections::HashMap;
 
 #[derive(Debug, Clone)]
 pub struct Gasto {
@@ -22,22 +23,29 @@ pub struct Gasto {
 // (Este será el valor del HashMap)
 #[derive(Debug)]
 pub struct Card {
-    pub saldo_actual: f64, // El saldo disponible de la tarjeta
+    pub saldo_actual: f64,            // El saldo disponible de la tarjeta
     pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
 }
 
 // =========================
 // CompanyHandler Actor Definition
 // =========================
+#[allow(dead_code)]
 pub struct CompanyHandler {
-    company_id: Option<String>,
+    company_id: String,
     tcp_sender: Addr<TcpSender>,
+    registry: Addr<RegistryActor>,
     balance: f64,
     cards: HashMap<u32, Card>,
 }
 
 impl CompanyHandler {
-    pub fn new(stream: TcpStream, ctx: &mut Context<Self>) -> Self {
+    pub fn new(
+        stream: TcpStream,
+        ctx: &mut Context<Self>,
+        registry: Addr<RegistryActor>,
+        company_id: String,
+    ) -> Self {
         let (read, write) = split(stream);
 
         // se crea el actor que escribe por socket
@@ -47,33 +55,42 @@ impl CompanyHandler {
         let reader = BufReader::new(read);
         let lines_stream = LinesStream::new(reader.lines());
 
-        // esto registra el stream para que `handle()` se llame por cada línea
+        // esto registra el stream para que `handle()` se llame por cada línea recibida en el skt
         CompanyHandler::add_stream(lines_stream, ctx);
 
+        // REGISTRO en el Registry
+        registry.do_send(RegisterCompany {
+            company_id: company_id.clone(),
+            addr: ctx.address(),
+        });
+
+        println!("[CompanyHandler {}] Empresa conectada!", company_id);
         CompanyHandler {
-            company_id: None,
+            company_id,
             tcp_sender,
+            registry,
             balance: 0.0,
-            cards: HashMap::new()
+            cards: HashMap::new(),
         }
     }
 
     pub fn add_balance(&mut self, amount: f64) -> Result<f64, String> {
         if amount.is_nan() || amount < 0.0 {
-            return Err(format!("Monto de recarga inválido o no positivo: {}", amount));
+            return Err(format!(
+                "Monto de recarga inválido o no positivo: {}",
+                amount
+            ));
         }
 
         self.balance += amount;
-        
+
         Ok(self.balance)
     }
 
     pub fn get_card_limit(&self, card_id: u32) -> Result<f64, String> {
         match self.cards.get(&card_id) {
-            Some(card) => {
-                Ok(card.saldo_actual)
-            }
-            
+            Some(card) => Ok(card.saldo_actual),
+
             None => {
                 let error_msg = format!("Tarjeta ID {} no encontrada.", card_id);
                 Err(error_msg)
@@ -83,7 +100,10 @@ impl CompanyHandler {
 
     pub fn set_card_limit(&mut self, card_id: u32, mut new_limit: f64) -> Result<f64, String> {
         if new_limit.is_nan() || new_limit < 0.0 {
-            return Err(format!("El nuevo saldo ({}) no es válido o es negativo.", new_limit));
+            return Err(format!(
+                "El nuevo saldo ({}) no es válido o es negativo.",
+                new_limit
+            ));
         }
 
         match self.cards.get_mut(&card_id) {
@@ -92,12 +112,15 @@ impl CompanyHandler {
                     new_limit = self.balance;
                 }
                 card.saldo_actual = new_limit;
-                
+
                 Ok(new_limit)
             }
-            
+
             None => {
-                let error_msg = format!("Tarjeta ID {} no encontrada. No se pudo actualizar el saldo.", card_id);
+                let error_msg = format!(
+                    "Tarjeta ID {} no encontrada. No se pudo actualizar el saldo.",
+                    card_id
+                );
                 Err(error_msg)
             }
         }
@@ -108,12 +131,11 @@ impl CompanyHandler {
 
         // 1. Iterar sobre todas las tarjetas
         for card in self.cards.values() {
-            
             // 2. Crear un iterador que clona cada Gasto
             // .iter() -> &Gasto
             // .cloned() -> Gasto (mueve una copia)
             let cloned_expenses = card.gastos_recientes.iter().cloned();
-            
+
             // 3. Concatenar: Añadir todos los elementos del iterador al vector
             // Esto es generalmente más eficiente que hacer push() repetidamente.
             consolidated_expenses.extend(cloned_expenses);
@@ -125,22 +147,31 @@ impl CompanyHandler {
         let amount = new_gasto.monto;
 
         if amount.is_nan() || amount <= 0.0 || amount > self.balance {
-            return Err(format!("Monto de la transacción inválido o no positivo: {}", amount));
+            return Err(format!(
+                "Monto de la transacción inválido o no positivo: {}",
+                amount
+            ));
         }
 
         let card = match self.cards.get_mut(&new_gasto.card_id) {
             Some(card) => card,
             None => {
-                return Err(format!("Tarjeta ID {} no encontrada para procesar el gasto.", new_gasto.card_id));
+                return Err(format!(
+                    "Tarjeta ID {} no encontrada para procesar el gasto.",
+                    new_gasto.card_id
+                ));
             }
         };
 
         if card.saldo_actual < amount {
-            return Err(format!("Limite superado! No podes gastar mas de {}.", card.saldo_actual));
+            return Err(format!(
+                "Limite superado! No podes gastar mas de {}.",
+                card.saldo_actual
+            ));
         }
 
         card.saldo_actual -= amount;
-        self.balance -= amount; 
+        self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
 
         Ok(())
@@ -153,9 +184,9 @@ impl Actor for CompanyHandler {
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         println!(
             "[COMPANY {}] Actor detenido. Balance final: {}. Tarjetas gestionadas: {}.",
-            self.company_id.as_deref().unwrap_or("UNKNOWN"),
-            self.balance, // 💡 Usando account_balance
-            self.cards.len()       // 💡 Usando cards
+            self.company_id,
+            self.balance,     // Usando account_balance
+            self.cards.len()  // Usando cards
         );
     }
 }
@@ -170,13 +201,6 @@ impl StreamHandler<Result<String, std::io::Error>> for CompanyHandler {
             println!("[CompanyHandler] Error leyendo: {:?}", item);
             return;
         };
-
-        // primer mensaje: company_id
-        if self.company_id.is_none() {
-            self.company_id = Some(line.trim().to_string());
-            println!("[CompanyHandler] Empresa conectada: {}", line.trim());
-            return;
-        }
 
         // resto de mensajes = JSON del protocolo (seguro cambie)
         match serde_json::from_str::<SendMessageToCompany>(&line) {
