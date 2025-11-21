@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use common::connection::{TcpMessage, TcpSender};
 use common::message::SendMessageToCompany;
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub struct Gasto {
     pub descripcion: String,
     pub monto: f64,
@@ -100,6 +100,24 @@ impl CompanyHandler {
                 Err(error_msg)
             }
         }
+    }
+
+    pub fn get_all_expenses(&self) -> Vec<Gasto> {
+        let mut consolidated_expenses: Vec<Gasto> = Vec::new();
+
+        // 1. Iterar sobre todas las tarjetas
+        for card in self.cards.values() {
+            
+            // 2. Crear un iterador que clona cada Gasto
+            // .iter() -> &Gasto
+            // .cloned() -> Gasto (mueve una copia)
+            let cloned_expenses = card.gastos_recientes.iter().cloned();
+            
+            // 3. Concatenar: Añadir todos los elementos del iterador al vector
+            // Esto es generalmente más eficiente que hacer push() repetidamente.
+            consolidated_expenses.extend(cloned_expenses);
+        }
+        consolidated_expenses
     }
 }
 
