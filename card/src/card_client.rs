@@ -83,12 +83,12 @@ impl CardClient {
                 if fuel_complete.success {
                     println!(
                         "✅ Charge completed: card_id={}, liters={}",
-                        fuel_complete.card_id, fuel_complete.liters
+                        fuel_complete.request.card_id, fuel_complete.request.liters
                     );
                 } else {
                     eprintln!(
                         "❌ Charge failed: card_id={}, liters={}",
-                        fuel_complete.card_id, fuel_complete.liters
+                        fuel_complete.request.card_id, fuel_complete.request.liters
                     );
                 }
             }

@@ -31,9 +31,7 @@ impl FuelRequest {
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct FuelComplete {
-    pub company_id: u32,
-    pub card_id: u32,
-    pub liters: u32,
+    pub request: FuelRequest,
     pub success: bool,
 }
 
@@ -41,9 +39,7 @@ pub struct FuelComplete {
 impl FuelComplete {
     pub fn new(company_id: u32, card_id: u32, liters: u32, success: bool) -> Self {
         Self {
-            company_id,
-            card_id,
-            liters,
+            request: FuelRequest::new(company_id, card_id, liters),
             success,
         }
     }
@@ -71,9 +67,7 @@ pub enum GasPumpYPFMessage {
     },
     FuelComplete {
         msg_type: MsgType,
-        company_id: u32,
-        card_id: u32,
-        liters: u32,
+        request: FuelRequest,
         success: bool,
     },
 }
