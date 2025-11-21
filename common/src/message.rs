@@ -72,12 +72,10 @@ impl MsgType {
 #[derive(Serialize, Deserialize)]
 pub enum GasPumpYPFMessage {
     FuelRequest {
-        msg_type: MsgType,
         request: FuelRequest,
         card_address: String,
     },
     FuelComplete {
-        msg_type: MsgType,
         request: FuelRequest,
         success: bool,
     },

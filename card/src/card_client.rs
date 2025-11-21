@@ -20,12 +20,12 @@ impl CardClient {
     }
 
     pub async fn run(&self) -> Result<()> {
-        let gas_pump_addr = self.choose_gas_pump()?;
-        println!("⛽ Gas pump chosen: {:?}", gas_pump_addr);
+        let gas_pump_address = self.choose_gas_pump()?;
+        println!("⛽ Gas pump chosen: {:?}", gas_pump_address);
 
         let (tx, mut rx) = mpsc::unbounded_channel::<FuelComplete>();
 
-        let card = Card::new(self.company_id, self.card_id, &gas_pump_addr, tx)?;
+        let card = Card::new(self.company_id, self.card_id, &gas_pump_address, tx)?;
         let card_addr = card.start();
 
         loop {
@@ -51,13 +51,13 @@ impl CardClient {
             ADRESS_SERVICE_STATION
         );
         stdout().flush()?;
-        let mut addr = String::new();
-        stdin().read_line(&mut addr)?;
-        let addr = addr.trim();
-        if addr.is_empty() {
+        let mut address = String::new();
+        stdin().read_line(&mut address)?;
+        let address = address.trim();
+        if address.is_empty() {
             Ok(ADRESS_SERVICE_STATION.to_string())
         } else {
-            Ok(addr.to_string())
+            Ok(address.to_string())
         }
     }
 

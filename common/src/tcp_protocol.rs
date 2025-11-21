@@ -11,9 +11,9 @@ pub struct TCPProtocol {
 }
 
 impl TCPProtocol {
-    pub fn new(addr: &str) -> Result<Self> {
+    pub fn new(address: &str) -> Result<Self> {
         Ok(Self {
-            stream: TcpStream::connect(addr)?,
+            stream: TcpStream::connect(address)?,
         })
     }
 
@@ -63,5 +63,12 @@ impl TCPProtocol {
     fn deserialize<T: DeserializeOwned>(&self, msg_str: &str) -> Result<T> {
         serde_json::from_str(msg_str)
             .map_err(|e| Error::other(format!("Deserialization error: {}", e)))
+    }
+
+    pub fn try_clone(&self) -> Result<Self> {
+        let stream_clone = self.stream.try_clone()?;
+        Ok(Self {
+            stream: stream_clone,
+        })
     }
 }
