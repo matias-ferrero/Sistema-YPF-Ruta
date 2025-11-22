@@ -12,7 +12,7 @@ fn parse_args() -> u32 {
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        error!("Wrong program call. Usage is: {} <id>", args[0]);
+        error!("Wrong program call. Usage is: {} <amount>", args[0]);
         process::exit(1);
     }
 

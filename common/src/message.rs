@@ -66,15 +66,8 @@ pub enum MessagesPump {
         request: FuelRequest,
         card_address: String,
     },
-    Expense {
-        company_id: u32,
-        card_id: u32,
-        total: f64,
-        date: String,
-    },
-    SetAddress {
-        address: String,
-    },
+    Expense(Expense),
+    SetAddress(SetAddress),
 }
 
 // Implement the Message trait for ServiceStationYPFMessage

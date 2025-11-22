@@ -231,7 +231,7 @@ impl Pump {
                     liters: request.liters,
                 };
                 info!(
-                    "Refueld Request: company_id={}, card_id={}, liters={}, card_address={}",
+                    "Refuel Request: company_id={}, card_id={}, liters={}, card_address={}",
                     fuel_request.company_id,
                     fuel_request.card_id,
                     fuel_request.liters,
