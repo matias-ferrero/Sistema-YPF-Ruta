@@ -3,12 +3,11 @@
 # card
 
 ```bash
-cargo run --package card --bin card arg1 arg2 arg3
+cargo run --package card --bin card arg1 arg2
 ```
 
 -   arg1 = id_empresa
 -   arg2 = id_tarjeta
--   arg 3 = direccion de estaciond de servicios
 
 TODO:
 

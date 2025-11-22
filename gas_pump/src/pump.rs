@@ -2,7 +2,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::PRICEPERLITER;
 use common::message::Expense;
 use common::message::{FuelRequest, MessagesPump};
-use common::message::{NotifyAvailability, RefuelRequest, SelectServiceStation, SetAddress, Start};
+use common::message::{RefuelRequest, SetAddress, Start};
 
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
@@ -10,10 +10,8 @@ use log::{debug, error, info};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
-    time::Duration,
 };
 use tokio::net::{TcpListener, UdpSocket};
-use tokio::time::timeout;
 
 pub struct Pump {
     pub address: String,
@@ -286,106 +284,13 @@ impl Pump {
         }
     }
 
-    async fn connect(address: &str) -> std::io::Result<tokio::net::TcpListener> {
-        tokio::net::TcpListener::bind(address).await
-    }
-
     pub fn run(&self, _ctx: &mut Context<Self>) {
         if !self.is_leader {
             self.listen_for_card_connection();
         }
-        //todo else lider
-    }
-
-    async fn send_message_to_card(card_address: String, expense: common::message::Expense) {
-        // Send to the card
-        if let Ok(card_socket_addr) = card_address.parse::<std::net::SocketAddr>() {
-            let udp_socket = match tokio::net::UdpSocket::bind("0.0.0.0:0").await {
-                Ok(socket) => socket,
-                Err(e) => {
-                    error!("Failed to bind UDP socket: {}", e);
-                    return;
-                }
-            }; // Bind to any available port
-            let serialized_expense = serde_json::to_string(&expense).unwrap();
-
-            if let Err(e) = udp_socket
-                .send_to(serialized_expense.as_bytes(), card_socket_addr)
-                .await
-            {
-                error!("Failed to send expense to card {}: {}", card_socket_addr, e);
-            } else {
-                info!("Sent expense to card at {}", card_socket_addr);
-            }
-        } else {
-            error!("Invalid card address: {}", card_address);
-        }
     }
 }
 
-impl Handler<SelectServiceStation> for Pump {
-    type Result = Option<String>; // TODO Changed Addr<Pump>
-
-    fn handle(&mut self, _msg: SelectServiceStation, _ctx: &mut Self::Context) -> Self::Result {
-        None
-    }
-}
-
-impl Handler<MessagesPump> for Pump {
-    type Result = ();
-
-    fn handle(&mut self, msg: MessagesPump, ctx: &mut Self::Context) -> Self::Result {
-        match msg {
-            MessagesPump::SelectServiceStation => {
-                info!("Received SelectServiceStation message.");
-                ctx.address().do_send(SelectServiceStation);
-            }
-            MessagesPump::NotifyAvailability => {
-                info!("Received NotifyAvailability message.");
-                ctx.address().do_send(NotifyAvailability);
-            }
-            MessagesPump::Start => {
-                info!("Received Start message.");
-                ctx.address().do_send(Start);
-            }
-            MessagesPump::RefuelRequest {
-                op_code,
-                request,
-                card_address,
-            } => {
-                info!("Received Refueld Request message.");
-                ctx.address().do_send(common::message::RefuelRequest {
-                    op_code: op_code,
-                    request,
-                    card_address: card_address,
-                });
-            }
-            MessagesPump::Expense { .. } => {
-                info!("Received Expense message.");
-                let expense = Expense {
-                    company_id: 0,       // TODO
-                    card_id: 0,          // Replace with appropriate value
-                    total: 0.0,          // Replace with appropriate value
-                    date: String::new(), // Replace with appropriate value
-                };
-                ctx.address().do_send(expense);
-            }
-            MessagesPump::SetAddress { .. } => {
-                info!("Received SetAddress message.");
-                //TODO
-            }
-        }
-    }
-}
-
-impl Handler<NotifyAvailability> for Pump {
-    type Result = bool;
-
-    fn handle(&mut self, _msg: NotifyAvailability, _ctx: &mut Self::Context) -> Self::Result {
-        info!("Pump is now available.");
-        true
-    }
-}
 // Handler to receive the actual bound address from the listener thread
 impl Handler<SetAddress> for Pump {
     type Result = ();
@@ -433,49 +338,6 @@ impl Handler<Start> for Pump {
         self.run(ctx);
     }
 }
-// Implement the Handler trait for ProcessPayment - Pump
-impl Handler<RefuelRequest> for Pump {
-    type Result = ();
-
-    fn handle(&mut self, msg: RefuelRequest, _ctx: &mut Self::Context) {
-        debug!(
-            "Processing payment: Operation {}, Company {}, Card {}, Address {}, is the leader? {}",
-            msg.op_code,
-            msg.request.company_id,
-            msg.request.card_id,
-            msg.card_address,
-            self.is_leader
-        );
-
-        //crear expense
-        let expense = common::message::Expense {
-            company_id: msg.request.company_id,
-            card_id: msg.request.card_id,
-            total: (msg.request.liters as f64) * PRICEPERLITER,
-            date: "2025-16-11".to_string(), //TODO fecha
-        };
-        self.buffered_expenses_pump.push_back(expense.clone());
-
-        //mandar al lider
-        //pump.sendto mailbox delleader
-
-        // enviar al líder
-        if let Some(leader) = &self.service_station_address {
-            info!(
-                "Sending expense to leader pump: Company {}, Card {}, Total {}, Date {}",
-                expense.company_id, expense.card_id, expense.total, expense.date
-            );
-            leader.do_send(expense.clone());
-        } else {
-            error!("No leader_addr found! Cannot send expense to leader");
-        }
-        // enviar a la tarjeta
-        tokio::spawn(Self::send_message_to_card(
-            msg.card_address.clone(),
-            expense,
-        ));
-    }
-}
 
 //Leader
 impl Handler<Expense> for Pump {
@@ -488,13 +350,5 @@ impl Handler<Expense> for Pump {
         );
 
         //TODO SEND TO ADMIN REGIONAL
-        /*  if let Some(service_station_address) = self.service_station_address.as_ref() {
-            match service_station_address.try_send(msg) {
-                Ok(_) => info!("Expense successfully sent to admin."),
-                Err(e) => error!("Failed to send expense to admin: {}", e),
-            }
-        } else {
-            error!("No admin address found! Cannot send expense to admin.");
-        }*/
     }
 }

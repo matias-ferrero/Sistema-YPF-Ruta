@@ -60,8 +60,6 @@ pub enum GasPumpYPFMessage {
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
 pub enum MessagesPump {
-    SelectServiceStation,
-    NotifyAvailability,
     Start,
     RefuelRequest {
         op_code: u32,
@@ -100,14 +98,6 @@ impl FuelRequest {
             liters,
         }
     }
-}
-
-#[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
-pub struct SelectServiceStation;
-
-impl Message for SelectServiceStation {
-    type Result = Option<String>; // TODO Changed Addr<Pump>
 }
 
 #[allow(dead_code)]
