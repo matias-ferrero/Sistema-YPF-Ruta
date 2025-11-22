@@ -4,13 +4,15 @@ use common::message::Expense;
 use common::message::{FuelRequest, MessagesPump};
 use common::message::{NotifyAvailability, RefuelRequest, SelectServiceStation, SetAddress, Start};
 
+use common::message::{GasPumpYPFMessage, MsgType};
+use common::tcp_protocol::TCPProtocol;
 use log::{debug, error, info};
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
     time::Duration,
 };
-use tokio::net::UdpSocket;
+use tokio::net::{TcpListener, UdpSocket};
 use tokio::time::timeout;
 
 pub struct Pump {
@@ -80,40 +82,121 @@ impl Pump {
         let address = address.to_string();
 
         tokio::spawn(async move {
-            let socket = match UdpSocket::bind(&address).await {
-                Ok(socket) => {
+            let listener = match TcpListener::bind(&address).await {
+                Ok(l) => {
                     info!("pump successfully bound to {}", address);
-                    socket
+                    l
                 }
                 Err(e) => {
-                    error!("Failed to bind to address {}: {}", address, e);
+                    error!("Failed to bind TCP listener to address {}: {}", address, e);
                     return;
                 }
             };
 
-            let mut buffer = vec![0; 1024];
-
             loop {
-                let (size, src) = match socket.recv_from(&mut buffer).await {
-                    Ok((size, src)) => (size, src),
+                let (stream, peer_addr) = match listener.accept().await {
+                    Ok(s) => s,
                     Err(e) => {
-                        error!("Failed to receive data: {}", e);
-                        continue; // Continue listening even if an error occurs
+                        error!("Failed to accept TCP connection: {}", e);
+                        continue;
                     }
                 };
 
-                let peer_addr = src.to_string();
-                info!("Received UDP message from card at {}", peer_addr);
+                let leader_handle = leader_handle.clone();
 
-                // read current leader addr (may be None)
-                let leader_addr_opt = leader_handle.lock().unwrap().clone();
+                tokio::spawn(async move {
+                    let (mut reader, mut writer) = stream.into_split();
 
-                if let Err(e) =
-                    Self::handle_connection(&socket, &buffer[..size], &peer_addr, leader_addr_opt)
-                        .await
-                {
-                    error!("Error handling connection: {}", e);
-                }
+                    // Read one framed message from the connection
+                    let msg_type =
+                        match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
+                            Ok(t) => t,
+                            Err(e) => {
+                                error!("Failed to read message type from {}: {}", peer_addr, e);
+                                return;
+                            }
+                        };
+
+                    match msg_type {
+                        MsgType::FuelRequest => {
+                            match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(
+                                &mut reader,
+                            )
+                            .await
+                            {
+                                Ok(GasPumpYPFMessage::FuelRequest {
+                                    request,
+                                    card_address,
+                                }) => {
+                                    info!(
+                                        "Refueld Request: company_id={}, card_id={}, liters={}, card_address={}",
+                                        request.company_id,
+                                        request.card_id,
+                                        request.liters,
+                                        card_address
+                                    );
+
+                                    let expense = common::message::Expense {
+                                        company_id: request.company_id,
+                                        card_id: request.card_id,
+                                        total: (request.liters as f64) * PRICEPERLITER,
+                                        date: String::new(),
+                                    };
+
+                                    let leader_opt = leader_handle.lock().unwrap().clone();
+                                    if let Some(leader) = leader_opt {
+                                        if let Err(e) =
+                                            Self::send_message_to_lider(leader, expense.clone())
+                                                .await
+                                        {
+                                            error!("Failed to send expense to leader: {}", e);
+                                        } else {
+                                            info!("Forwarded expense to leader pump.");
+                                        }
+                                    } else {
+                                        error!("No leader pump assigned; cannot forward expense");
+                                    }
+                                    // TODO WAIT FOR RESPONSE OF YPF LEADER
+                                    let complete_msg = GasPumpYPFMessage::FuelComplete {
+                                        request: request.clone(),
+                                        success: true,
+                                    };
+
+                                    if let Err(e) = TCPProtocol::send_with_writer(
+                                        &mut writer,
+                                        MsgType::FuelComplete,
+                                        &complete_msg,
+                                    )
+                                    .await
+                                    {
+                                        error!(
+                                            "Failed to send FuelComplete to card {}: {}",
+                                            peer_addr, e
+                                        );
+                                    } else {
+                                        info!("Sent FuelComplete to card {}", peer_addr);
+                                    }
+                                }
+                                Ok(_) => {
+                                    info!(
+                                        "Received unexpected protocol message from {}",
+                                        peer_addr
+                                    );
+                                }
+                                Err(e) => {
+                                    error!(
+                                        "Failed to parse protocol message from {}: {}",
+                                        peer_addr, e
+                                    );
+                                }
+                            }
+                        }
+                        MsgType::FuelComplete => {
+                            // handle FuelComplete if needed
+                            info!("Received FuelComplete from {}", peer_addr);
+                        }
+                    }
+                });
             }
         });
     }

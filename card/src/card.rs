@@ -1,113 +1,187 @@
-use actix::Message;
-use actix::{Actor, Context, Handler};
-use common::message::{MessagesPump, SendMessageToCompany};
-use std::{
-    io::{Read, Write},
-    net::TcpStream,
-};
-use tokio::net::UdpSocket;
+use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
+use common::message::{GasPumpYPFMessage, MsgType};
+use common::tcp_protocol::TCPProtocol;
+use std::io::Result;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
 
+use crate::message::{FuelComplete, FuelRequest};
+
+/*
+ * Card Actor:
+ *     - Connects to a gas pump via TCP.
+ *     - Sends fuel request messages to the gas pump.
+ *     - Receives fuel completion notifications from the gas pump.
+ */
 #[allow(dead_code)]
 pub struct Card {
     company_id: u32,
     card_id: u32,
-    company_address: String, // replace Addr<CompanyHandler> with a TCP address
-    terminal_ypf_address: String, // replace Addr<TerminalYPF> with a TCP address
-    tcp_connection: Option<TcpStream>, // Add an optional TCP connection
+    gas_pump_address: String,
+    card_address: String,
+    fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
+    tcp_writer: Option<OwnedWriteHalf>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 
 impl Card {
     pub fn new(
         company_id: u32,
         card_id: u32,
-        company_address: String,
-        terminal_ypf_address: String,
-    ) -> Self {
-        Self {
+        gas_pump_address: &str,
+        fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
+    ) -> Result<Self> {
+        Ok(Self {
             company_id,
             card_id,
-            company_address,
-            terminal_ypf_address,
-            tcp_connection: None,
-        }
+            gas_pump_address: gas_pump_address.to_string(),
+            card_address: format!("{}:{}", "127.0.0.1", card_id + 20000),
+            fuel_complete_sender,
+            tcp_writer: None,
+            reader_task_cancel_token: None,
+        })
     }
 
-    pub async fn log_and_send_response(
-        socket: &UdpSocket,
-        msg: &[u8],
-        address: &str,
-    ) -> std::io::Result<()> {
-        match socket.send_to(msg, address).await {
-            Ok(_) => Ok(()),
-            Err(e) => {
-                println!("Failed to send response to {}: {}", address, e);
-                Err(e)
+    fn spawn_reader_task(
+        &self,
+        mut reader: tokio::net::tcp::OwnedReadHalf,
+        cancel_token: CancellationToken,
+        card_addr: actix::Addr<Card>,
+    ) {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        println!("Card reader task cancelled gracefully");
+                        break;
+                    }
+
+                    msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                        match msg_type_result {
+                            Ok(msg_type) => match msg_type {
+                                MsgType::FuelComplete => {
+                                    match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut reader).await {
+                                        Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
+                                            let fuel_complete = FuelComplete { request, success };
+                                            card_addr.do_send(fuel_complete);
+                                        }
+                                        Ok(_) => {
+                                            eprintln!("Unexpected message variant for FuelComplete");
+                                        }
+                                        Err(e) => {
+                                            eprintln!("Error parsing FuelComplete: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    eprintln!("Unexpected MsgType received: {:?}", msg_type);
+                                }
+                            },
+                            Err(e) => {
+                                eprintln!("Connection to gas pump closed: {}", e);
+                                break;
+                            }
+                        }
+                    }
+                }
             }
-        }
+            println!("Card TCP reader task terminated");
+        });
     }
 }
 
 impl Actor for Card {
     type Context = Context<Self>;
-}
 
-impl Handler<MessagesPump> for Card {
-    type Result = ();
+    fn started(&mut self, ctx: &mut Self::Context) {
+        let gas_pump_address = self.gas_pump_address.clone();
 
-    fn handle(&mut self, msg: MessagesPump, _ctx: &mut Self::Context) -> Self::Result {
-        let terminal_ypf_address = self.terminal_ypf_address.clone();
-        tokio::spawn(async move {
-            let socket = match UdpSocket::bind("0.0.0.0:0").await {
-                Ok(socket) => socket,
+        let fut = async move { TCPProtocol::new(&gas_pump_address).await }
+            .into_actor(self)
+            .map(|result, actor, ctx| match result {
+                Ok(tcp_protocol) => {
+                    let (reader, writer) = tcp_protocol.into_split();
+                    actor.tcp_writer = Some(writer);
+
+                    let cancel_token = CancellationToken::new();
+                    actor.reader_task_cancel_token = Some(cancel_token.clone());
+
+                    let card_addr = ctx.address();
+                    actor.spawn_reader_task(reader, cancel_token, card_addr);
+                }
                 Err(e) => {
-                    println!("Failed to bind UDP socket: {}", e);
-                    return;
+                    eprintln!(
+                        "Failed to connect to gas pump at {}: {}",
+                        actor.gas_pump_address, e
+                    );
+                    eprintln!("Terminating program - cannot proceed without gas pump connection");
+                    System::current().stop();
+                    std::process::exit(1);
                 }
-            };
+            });
 
-            if let Ok(serialized) = serde_json::to_vec(&msg) {
-                if let Err(e) =
-                    Card::log_and_send_response(&socket, &serialized, &terminal_ypf_address).await
-                {
-                    println!("Failed to send message to {}: {}", terminal_ypf_address, e);
-                } else {
-                    println!("Message sent to TerminalYPF at {}", terminal_ypf_address);
-                }
-            } else {
-                println!("Failed to serialize message to TerminalYPF");
-            }
-        });
+        ctx.wait(fut);
+    }
+
+    fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
+        if let Some(token) = &self.reader_task_cancel_token {
+            token.cancel();
+            println!("Cancelling Card reader task...");
+        }
+        actix::Running::Stop
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        println!("Card actor stopped");
     }
 }
 
-impl Handler<SendMessageToCompany> for Card {
-    type Result = Result<u32, String>;
+impl Handler<FuelRequest> for Card {
+    type Result = ();
 
-    fn handle(&mut self, msg: SendMessageToCompany, _ctx: &mut Context<Self>) -> Self::Result {
-        let mut stream = TcpStream::connect(&self.company_address)
-            .map_err(|e| format!("Failed to connect to CompanyHandler: {}", e))?;
+    fn handle(&mut self, msg: FuelRequest, ctx: &mut Self::Context) -> Self::Result {
+        let fuel_request: GasPumpYPFMessage = GasPumpYPFMessage::FuelRequest {
+            request: msg.data,
+            card_address: self.card_address.clone(),
+        };
 
-        println!("Connected to CompanyHandler at {}", self.company_address);
+        if let Some(mut writer) = self.tcp_writer.take() {
+            let fut = async move {
+                let result =
+                    TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &fuel_request)
+                        .await;
+                (writer, result)
+            }
+            .into_actor(self)
+            .map(|(writer, result), actor, _ctx| {
+                actor.tcp_writer = Some(writer);
+                match result {
+                    Ok(()) => {
+                        println!("FuelRequest sent to gas pump");
+                    }
+                    Err(e) => {
+                        eprintln!("Failed to send FuelRequest to gas pump: {}", e);
+                    }
+                }
+            });
 
-        // Serialize and send the message
-        let serialized = serde_json::to_string(&msg)
-            .map_err(|e| format!("Failed to serialize message: {}", e))?;
-        stream
-            .write_all(serialized.as_bytes())
-            .map_err(|e| format!("Failed to send serialized message: {}", e))?;
+            ctx.wait(fut);
+        } else {
+            eprintln!("TCP writer not available");
+        }
+    }
+}
 
-        // Read the response as plain text (company currently sends a numeric string)
-        let mut buffer = [0; 512];
-        let bytes_read = stream
-            .read(&mut buffer)
-            .map_err(|e| format!("Failed to read response: {}", e))?;
-        let response_str = String::from_utf8_lossy(&buffer[..bytes_read]);
+impl Handler<FuelComplete> for Card {
+    type Result = ();
 
-        let limit: u32 = response_str
-            .trim()
-            .parse()
-            .map_err(|e| format!("Failed to parse response as u32: {}", e))?;
-
-        Ok(limit)
+    fn handle(&mut self, msg: FuelComplete, _ctx: &mut Self::Context) -> Self::Result {
+        if let Err(e) = self.fuel_complete_sender.send(msg) {
+            eprintln!("Failed to send FuelComplete to CardClient: {}", e);
+        } else {
+            println!("Sent FuelComplete to CardClient via mpsc channel");
+        }
     }
 }
