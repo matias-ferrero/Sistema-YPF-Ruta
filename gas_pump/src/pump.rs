@@ -4,6 +4,7 @@ use common::message::Expense;
 use common::message::{FuelRequest, MessagesPump};
 use common::message::{RefuelRequest, SetAddress, Start};
 
+use common::message::FuelRequestData;
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::{debug, error, info};
@@ -11,6 +12,7 @@ use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
 };
+use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 
 pub struct Pump {
@@ -126,78 +128,98 @@ impl Pump {
                                     request,
                                     card_address,
                                 }) => {
-                                    info!(
-                                        "Refueld Request: company_id={}, card_id={}, liters={}, card_address={}",
-                                        request.company_id,
-                                        request.card_id,
-                                        request.liters,
-                                        card_address
-                                    );
-
-                                    let expense = common::message::Expense {
-                                        company_id: request.company_id,
-                                        card_id: request.card_id,
-                                        total: (request.liters as f64) * PRICEPERLITER,
-                                        date: String::new(),
-                                    };
-
-                                    let leader_opt = leader_handle.lock().unwrap().clone();
-                                    if let Some(leader) = leader_opt {
-                                        if let Err(e) =
-                                            Self::send_message_to_lider(leader, expense.clone())
-                                                .await
-                                        {
-                                            error!("Failed to send expense to leader: {}", e);
-                                        } else {
-                                            info!("Forwarded expense to leader pump.");
-                                        }
-                                    } else {
-                                        error!("No leader pump assigned; cannot forward expense");
-                                    }
-                                    // TODO WAIT FOR RESPONSE OF YPF LEADER
-                                    let complete_msg = GasPumpYPFMessage::FuelComplete {
-                                        request: request.clone(),
-                                        success: true,
-                                    };
-
-                                    if let Err(e) = TCPProtocol::send_with_writer(
-                                        &mut writer,
-                                        MsgType::FuelComplete,
-                                        &complete_msg,
+                                    if let Err(e) = Self::process_fuel_request(
+                                        request,
+                                        card_address,
+                                        leader_handle.clone(),
+                                        Some(&mut writer),
                                     )
                                     .await
                                     {
                                         error!(
-                                            "Failed to send FuelComplete to card {}: {}",
+                                            "Error processing fuel request from {}: {}",
                                             peer_addr, e
                                         );
-                                    } else {
-                                        info!("Sent FuelComplete to card {}", peer_addr);
                                     }
                                 }
                                 Ok(_) => {
-                                    info!(
-                                        "Received unexpected protocol message from {}",
-                                        peer_addr
-                                    );
+                                    info!("Received unexpected protocol message from {}", peer_addr)
                                 }
-                                Err(e) => {
-                                    error!(
-                                        "Failed to parse protocol message from {}: {}",
-                                        peer_addr, e
-                                    );
-                                }
+                                Err(e) => error!(
+                                    "Failed to parse protocol message from {}: {}",
+                                    peer_addr, e
+                                ),
                             }
                         }
-                        MsgType::FuelComplete => {
-                            // handle FuelComplete if needed
-                            info!("Received FuelComplete from {}", peer_addr);
-                        }
+                        MsgType::FuelComplete => info!("Received FuelComplete from {}", peer_addr),
                     }
                 });
             }
         });
     }
+    /// Centralized handling of an incoming fuel request.
+    /// - builds an Expense
+    /// - forwards it to the leader pump (if available) and waits for its ack
+    /// - awits for response of the leader
+    /// - writes a FuelComplete reply on the provided TCP writer
+    pub async fn process_fuel_request(
+        request: FuelRequestData,
+        card_address: String,
+        leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
+        writer: Option<&mut OwnedWriteHalf>,
+    ) -> Result<(), String> {
+        info!(
+            "Processing FuelRequest: company_id={}, card_id={}, liters={}, card_address={}",
+            request.company_id, request.card_id, request.liters, card_address
+        );
+
+        let expense = common::message::Expense {
+            company_id: request.company_id,
+            card_id: request.card_id,
+            total: (request.liters as f64) * PRICEPERLITER,
+            date: String::new(),
+        };
+
+        info!(
+            "Created expense: company={}, card={}, total={}",
+            expense.company_id, expense.card_id, expense.total
+        );
+
+        let leader_opt = leader_handle.lock().unwrap().clone();
+        let leader_ack = if let Some(leader) = leader_opt {
+            match Self::send_message_to_lider(leader, expense.clone()).await {
+                Ok(ack) => {
+                    info!("Forwarded expense to leader pump.");
+                    ack
+                }
+                Err(e) => {
+                    error!("Failed to send expense to leader: {}", e);
+                    return Err(format!("Failed to send expense to leader: {}", e));
+                }
+            }
+        } else {
+            error!("No leader pump assigned; cannot forward expense");
+            return Err("No leader pump assigned".to_string());
+        };
+
+        // If we have a TCP writer (card connection), send a FuelComplete reply
+        if let Some(w) = writer {
+            let complete_msg = GasPumpYPFMessage::FuelComplete {
+                request: request.clone(),
+                success: leader_ack,
+            };
+
+            if let Err(e) =
+                TCPProtocol::send_with_writer(w, MsgType::FuelComplete, &complete_msg).await
+            {
+                error!("Failed to send FuelComplete to card: {}", e);
+                return Err(format!("Failed to send FuelComplete: {}", e));
+            }
+        }
+
+        Ok(())
+    }
+
     pub async fn handle_connection(
         _socket: &UdpSocket,
         buffer: &[u8],
@@ -205,33 +227,33 @@ impl Pump {
         service_station_address: Option<Addr<Pump>>,
     ) -> Result<(), String> {
         match Self::receive_fuelrequest(buffer, peer_addr).await {
-            Ok(Some((request, _card_address))) => {
+            Ok(Some((request, card_address))) => {
                 info!(
-                    "Pump (no lider) Received RefuelRequest: company_id={}, card_id={}, liters={}",
+                    "Pump (no leader) received RefuelRequest: company_id={}, card_id={}, liters={}",
                     request.company_id, request.card_id, request.liters
                 );
-                let expense = common::message::Expense {
+
+                // Convert to protocol request type and reuse centralized handler. Create a
+                // transient leader_handle wrapper from the optional service_station_address so
+                // we can call the same process_fuel_request API used by the TCP path.
+                let proto_req = FuelRequestData {
                     company_id: request.company_id,
                     card_id: request.card_id,
-                    total: (request.liters as f64) * PRICEPERLITER,
-                    date: "2025-11-21".to_string(), // TODO: get current date
+                    liters: request.liters,
                 };
 
-                info!(
-                    "Created expense: company={}, card={}, total={}",
-                    expense.company_id, expense.card_id, expense.total
-                );
+                let leader_handle = Arc::new(Mutex::new(service_station_address.clone()));
 
-                if let Some(leader_addr) = service_station_address {
-                    Self::send_message_to_lider(leader_addr, expense.clone()).await?;
-                    info!("Forwarded expense to leader pump.");
-                } else {
-                    error!("No leader pump assigned; cannot forward expense");
+                if let Err(e) =
+                    Self::process_fuel_request(proto_req, card_address, leader_handle, None).await
+                {
+                    error!(
+                        "Error processing UDP fuel request from {}: {}",
+                        peer_addr, e
+                    );
+                    return Err(e);
                 }
 
-                //guardar expense en buffered expenses
-                // recibir respuesta
-                // enviar resultado a tarjeta
                 Ok(())
             }
             Ok(None) => {
@@ -242,9 +264,9 @@ impl Pump {
         }
     }
 
-    async fn send_message_to_lider(pump: Addr<Pump>, msg: Expense) -> Result<(), String> {
+    async fn send_message_to_lider(pump: Addr<Pump>, msg: Expense) -> Result<bool, String> {
         match pump.send(msg).await {
-            Ok(_) => Ok(()),
+            Ok(ack) => Ok(ack),
             Err(e) => Err(format!("Failed to send message to pump: {}", e)),
         }
     }
@@ -341,14 +363,19 @@ impl Handler<Start> for Pump {
 
 //Leader
 impl Handler<Expense> for Pump {
-    type Result = ();
+    // Return a bool ack to the sender
+    type Result = bool;
 
-    fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
         info!(
-            "Station Lider with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
+            "Station Leader with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
             self.address, msg.company_id, msg.card_id, msg.total, msg.date
         );
+        self.mailbox_expenses_lider.push_back(msg);
 
-        //TODO SEND TO ADMIN REGIONAL
+        // TODO: send to admin regional and wait for their ack
+        // For now, immediately send responde to sender:
+        let ack = self.mailbox_expenses_lider.len() % 2 == 0;
+        ack
     }
 }

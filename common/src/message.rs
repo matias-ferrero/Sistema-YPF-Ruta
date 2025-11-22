@@ -149,7 +149,7 @@ impl Expense {
     }
 }
 impl Message for Expense {
-    type Result = ();
+    type Result = bool;
 }
 
 #[allow(dead_code)]
