@@ -34,6 +34,54 @@ impl Card {
             reader_task_cancel_token: None,
         })
     }
+
+    fn spawn_reader_task(
+        &self,
+        mut reader: tokio::net::tcp::OwnedReadHalf,
+        cancel_token: CancellationToken,
+        card_addr: actix::Addr<Card>,
+    ) {
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        println!("Card reader task cancelled gracefully");
+                        break;
+                    }
+
+                    msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                        match msg_type_result {
+                            Ok(msg_type) => match msg_type {
+                                MsgType::FuelComplete => {
+                                    match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut reader).await {
+                                        Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
+                                            let fuel_complete = FuelComplete { request, success };
+                                            card_addr.do_send(fuel_complete);
+                                        }
+                                        Ok(_) => {
+                                            eprintln!("Unexpected message variant for FuelComplete");
+                                        }
+                                        Err(e) => {
+                                            eprintln!("Error parsing FuelComplete: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                                _ => {
+                                    eprintln!("Unexpected MsgType received: {:?}", msg_type);
+                                }
+                            },
+                            Err(e) => {
+                                eprintln!("Connection to gas pump closed: {}", e);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            println!("Card TCP reader task terminated");
+        });
+    }
 }
 
 impl Actor for Card {
@@ -46,54 +94,14 @@ impl Actor for Card {
             .into_actor(self)
             .map(|result, actor, ctx| match result {
                 Ok(tcp_protocol) => {
-                    let (mut reader, writer) = tcp_protocol.into_split();
+                    let (reader, writer) = tcp_protocol.into_split();
                     actor.tcp_writer = Some(writer);
 
                     let cancel_token = CancellationToken::new();
                     actor.reader_task_cancel_token = Some(cancel_token.clone());
 
                     let card_addr = ctx.address();
-
-                    tokio::spawn(async move {
-                        loop {
-                            tokio::select! {
-                                _ = cancel_token.cancelled() => {
-                                    println!("Card reader task cancelled gracefully");
-                                    break;
-                                }
-
-                                msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
-                                    match msg_type_result {
-                                        Ok(msg_type) => match msg_type {
-                                            MsgType::FuelComplete => {
-                                                match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut reader).await {
-                                                    Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
-                                                        let fuel_complete = FuelComplete { request, success };
-                                                        card_addr.do_send(fuel_complete);
-                                                    }
-                                                    Ok(_) => {
-                                                        eprintln!("Unexpected message variant for FuelComplete");
-                                                    }
-                                                    Err(e) => {
-                                                        eprintln!("Error parsing FuelComplete: {}", e);
-                                                        break;
-                                                    }
-                                                }
-                                            }
-                                            _ => {
-                                                eprintln!("Unexpected MsgType received: {:?}", msg_type);
-                                            }
-                                        },
-                                        Err(e) => {
-                                            eprintln!("Connection to gas pump closed: {}", e);
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        println!("Card TCP reader task terminated");
-                    });
+                    actor.spawn_reader_task(reader, cancel_token, card_addr);
                 }
                 Err(e) => {
                     eprintln!("Failed to connect to gas pump at {}: {}", actor.gas_pump_address, e);
