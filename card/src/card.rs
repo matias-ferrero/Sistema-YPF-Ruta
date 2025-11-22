@@ -1,4 +1,4 @@
-use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, WrapFuture};
+use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
 use common::message::{FuelComplete, FuelRequest, GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use std::io::Result;
@@ -97,11 +97,13 @@ impl Actor for Card {
                 }
                 Err(e) => {
                     eprintln!("Failed to connect to gas pump at {}: {}", actor.gas_pump_address, e);
-                    eprintln!("Card actor will continue running but cannot send requests");
+                    eprintln!("Terminating program - cannot proceed without gas pump connection");
+                    System::current().stop();
+                    std::process::exit(1);
                 }
             });
 
-        ctx.spawn(fut);
+        ctx.wait(fut);
     }
 
     fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
@@ -145,7 +147,7 @@ impl Handler<FuelRequest> for Card {
                 }
             });
 
-            ctx.spawn(fut);
+            ctx.wait(fut);
         } else {
             eprintln!("TCP writer not available");
         }
