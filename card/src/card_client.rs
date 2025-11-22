@@ -1,11 +1,17 @@
 use actix::{Actor, Addr};
-use common::constants::ADRESS_SERVICE_STATION;
-use common::message::{FuelComplete, FuelRequest};
+use common::constants::ADDRESS_SERVICE_STATION;
 use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
 use tokio::sync::mpsc;
 
 use crate::card::Card;
+use crate::message::{FuelComplete, FuelRequest};
 
+/*
+ * CardClient:
+ *     - Interacts with the user to choose gas pump and liters to load.
+ *     - Sends fuel requests to the Card actor.
+ *     - Waits for charge completion notifications.
+ */
 pub struct CardClient {
     company_id: u32,
     card_id: u32,
@@ -48,14 +54,14 @@ impl CardClient {
         // TODO: Print list of available gas pumps
         print!(
             "Enter gas pump address (default: {}): ",
-            ADRESS_SERVICE_STATION
+            ADDRESS_SERVICE_STATION
         );
         stdout().flush()?;
         let mut address = String::new();
         stdin().read_line(&mut address)?;
         let address = address.trim();
         if address.is_empty() {
-            Ok(ADRESS_SERVICE_STATION.to_string())
+            Ok(ADDRESS_SERVICE_STATION.to_string())
         } else {
             Ok(address.to_string())
         }

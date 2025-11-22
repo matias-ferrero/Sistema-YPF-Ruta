@@ -6,6 +6,12 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
 use crate::message::MsgType;
 
+/*
+ * TCP Protocol implementation for sending and receiving messages.
+ *      - Messages are serialized as JSON strings.
+ *      - Each message is prefixed with a 1-byte operation code (MsgType)
+ *        followed by a 4-byte big-endian length of the message payload.
+ */
 pub struct TCPProtocol {
     stream: TcpStream,
 }

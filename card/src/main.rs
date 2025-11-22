@@ -2,6 +2,7 @@ use std::env;
 
 mod card;
 mod card_client;
+mod message;
 use card_client::CardClient;
 
 #[actix_rt::main]

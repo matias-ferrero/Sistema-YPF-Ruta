@@ -1,11 +1,19 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
-use common::message::{FuelComplete, FuelRequest, GasPumpYPFMessage, MsgType};
+use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use std::io::Result;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
+use crate::message::{FuelComplete, FuelRequest};
+
+/*
+ * Card Actor:
+ *     - Connects to a gas pump via TCP.
+ *     - Sends fuel request messages to the gas pump.
+ *     - Receives fuel completion notifications from the gas pump.
+ */
 #[allow(dead_code)]
 pub struct Card {
     company_id: u32,
@@ -133,16 +141,17 @@ impl Actor for Card {
 impl Handler<FuelRequest> for Card {
     type Result = ();
 
-    fn handle(&mut self, request: FuelRequest, ctx: &mut Self::Context) -> Self::Result {
-        let msg = GasPumpYPFMessage::FuelRequest {
-            request,
+    fn handle(&mut self, msg: FuelRequest, ctx: &mut Self::Context) -> Self::Result {
+        let fuel_request: GasPumpYPFMessage = GasPumpYPFMessage::FuelRequest {
+            request: msg.data,
             card_address: self.card_address.clone(),
         };
 
         if let Some(mut writer) = self.tcp_writer.take() {
             let fut = async move {
                 let result =
-                    TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &msg).await;
+                    TCPProtocol::send_with_writer(&mut writer, MsgType::FuelRequest, &fuel_request)
+                        .await;
                 (writer, result)
             }
             .into_actor(self)
