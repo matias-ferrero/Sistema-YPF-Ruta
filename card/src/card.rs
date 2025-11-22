@@ -104,7 +104,10 @@ impl Actor for Card {
                     actor.spawn_reader_task(reader, cancel_token, card_addr);
                 }
                 Err(e) => {
-                    eprintln!("Failed to connect to gas pump at {}: {}", actor.gas_pump_address, e);
+                    eprintln!(
+                        "Failed to connect to gas pump at {}: {}",
+                        actor.gas_pump_address, e
+                    );
                     eprintln!("Terminating program - cannot proceed without gas pump connection");
                     System::current().stop();
                     std::process::exit(1);
