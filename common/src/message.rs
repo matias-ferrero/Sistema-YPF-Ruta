@@ -1,47 +1,54 @@
-use actix::Message;
 use serde::{Deserialize, Serialize};
 
-#[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
-pub enum ServiceStationYPFMessage {
-    RefuelRequest {
-        op_code: u32,
-        request: FuelRequest,
-        card_address: String,
-    },
+/*
+ * Msg types used in the TCP Protocol as operation codes.
+ */
+#[derive(Serialize, Deserialize, Debug)]
+pub enum MsgType {
+    FuelRequest,
+    FuelComplete,
 }
 
-#[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
-pub struct FuelRequest {
-    pub company_id: u32,
-    pub card_id: u32,
-    pub liters: u32,
-    pub limit: u32,
-}
-
-#[allow(dead_code)]
-impl FuelRequest {
-    pub fn new(company_id: u32, card_id: u32, liters: u32, limit: u32) -> Self {
-        Self {
-            company_id,
-            card_id,
-            liters,
-            limit,
+impl MsgType {
+    #[allow(dead_code)]
+    pub fn from_u8(value: u8) -> std::io::Result<Self> {
+        match value {
+            0 => Ok(MsgType::FuelRequest),
+            1 => Ok(MsgType::FuelComplete),
+            _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
 }
 
-impl Message for ServiceStationYPFMessage {
-    type Result = ();
+/*
+ * Common request data structure for protocol messages.
+ */
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct FuelRequestData {
+    pub company_id: u32,
+    pub card_id: u32,
+    pub liters: u32,
 }
 
+/*
+----------------------------------------------
+              PROTOCOL MESSAGES
+----------------------------------------------
+*/
+
+/*
+ * Messages used in the TCP protocol between GasPump and Card.
+ */
 #[allow(dead_code)]
 #[derive(Serialize, Deserialize)]
-pub enum SendMessageToCompany {
-    GetLimit { op_code: u32, card_id: u32 },
-}
-
-impl Message for SendMessageToCompany {
-    type Result = Result<u32, String>;
+pub enum GasPumpYPFMessage {
+    FuelRequest {
+        request: FuelRequestData,
+        card_address: String,
+    },
+    FuelComplete {
+        request: FuelRequestData,
+        success: bool,
+    },
 }
