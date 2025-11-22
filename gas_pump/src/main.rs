@@ -35,11 +35,23 @@ async fn main() {
 
     // Create a shared list of pumps
     let shared_pumps = Arc::new(Mutex::new(Vec::new()));
-    let leader_assigned = Arc::new(Mutex::new(false)); // Shared flag for leader assignment
+    let leader_assigned = Arc::new(Mutex::new(false));
 
-    for _ in 0..amount {
-        // Use the async spawn helper which can perform setup before creating the actor
-        let pump = Pump::spawn_with_setup(shared_pumps.clone(), leader_assigned.clone()).await;
+    use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
+
+    let leader_handle: Arc<Mutex<Option<actix::Addr<Pump>>>> = Arc::new(Mutex::new(None));
+
+    for i in 0..amount {
+        let port = PUMP_BASE_PORT + i;
+        let bind_addr = format!("{}{}", ADDRESS_PUMP_BASE, port);
+
+        let pump = Pump::spawn_with_setup(
+            shared_pumps.clone(),
+            leader_assigned.clone(),
+            leader_handle.clone(),
+            bind_addr,
+        )
+        .await;
         debug!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
     }

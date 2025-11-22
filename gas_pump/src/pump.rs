@@ -19,16 +19,21 @@ pub struct Pump {
     pub request_mailbox: VecDeque<RefuelRequest>,
     pub mailbox_expenses_lider: VecDeque<Expense>,
     pub buffered_expenses_pump: VecDeque<Expense>,
-    pub is_leader: bool, // Flag to indicate if this pump is the leader
-    pub leader_assigned: Arc<Mutex<bool>>, // Shared flag to track if a leader is assigned
+    pub is_leader: bool,
+    pub leader_assigned: Arc<Mutex<bool>>,
     pub service_station_address: Option<Addr<Pump>>,
+    pub leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
     //TODO admin regional
 }
 impl Actor for Pump {
     type Context = Context<Self>;
 }
 impl Pump {
-    pub fn new(pumps: Arc<Mutex<Vec<Addr<Pump>>>>, leader_assigned: Arc<Mutex<bool>>) -> Self {
+    pub fn new(
+        pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
+        leader_assigned: Arc<Mutex<bool>>,
+        leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+    ) -> Self {
         Self {
             address: String::new(),
             pumps,
@@ -38,32 +43,28 @@ impl Pump {
             is_leader: false,
             leader_assigned,
             service_station_address: None,
+            leader_addr,
         }
     }
 
-    /// Async helper that performs any required setup and returns a started Pump actor address.
     pub async fn spawn_with_setup(
         pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
         leader_assigned: Arc<Mutex<bool>>,
+        leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
+        bind_addr: String,
     ) -> Addr<Pump> {
-        let listener = Self::connect("127.0.0.1:0")
-            .await
-            .expect("Failed to bind to address spawn with setup");
-        let service_addr = listener.local_addr().unwrap().to_string();
-        info!("Bound to address: {}", service_addr);
-        let actor_addr = Pump::create(move |ctx| {
-            let mut pump = Pump::new(pumps.clone(), leader_assigned.clone());
-            {
-                let mut leader_guard = leader_assigned.lock().unwrap();
-                if !*leader_guard {
-                    *leader_guard = true;
-                    pump.is_leader = true;
-                    pump.service_station_address = Some(ctx.address());
-                    info!("This pump became the leader.");
-                }
-            }
+        let actor_addr = Pump::create(move |_ctx| {
+            let mut pump = Pump::new(
+                pumps.clone(),
+                leader_assigned.clone(),
+                leader_handle.clone(),
+            );
 
-            pump.address = service_addr.clone();
+            pump.address = bind_addr.clone();
+            info!(
+                "Created pump instance with address {} (will start on Start)",
+                bind_addr
+            );
 
             pump
         });
@@ -73,10 +74,9 @@ impl Pump {
 
     pub fn listen_for_card_connection(&self) {
         let addr = self.address.clone();
-        self.start_listener(&addr);
+        self.start_listener(&addr, self.leader_addr.clone());
     }
-
-    pub fn start_listener(&self, address: &str) {
+    pub fn start_listener(&self, address: &str, leader_handle: Arc<Mutex<Option<Addr<Pump>>>>) {
         let address = address.to_string();
 
         tokio::spawn(async move {
@@ -105,21 +105,26 @@ impl Pump {
                 let peer_addr = src.to_string();
                 info!("Received UDP message from card at {}", peer_addr);
 
-                if let Err(e) = Self::handle_connection(&socket, &buffer[..size], &peer_addr).await
+                // read current leader addr (may be None)
+                let leader_addr_opt = leader_handle.lock().unwrap().clone();
+
+                if let Err(e) =
+                    Self::handle_connection(&socket, &buffer[..size], &peer_addr, leader_addr_opt)
+                        .await
                 {
                     error!("Error handling connection: {}", e);
                 }
             }
         });
     }
-
-    async fn handle_connection(
-        socket: &UdpSocket,
+    pub async fn handle_connection(
+        _socket: &UdpSocket,
         buffer: &[u8],
         peer_addr: &str,
+        service_station_address: Option<Addr<Pump>>,
     ) -> Result<(), String> {
         match Self::receive_fuelrequest(buffer, peer_addr).await {
-            Ok(Some((request, card_address))) => {
+            Ok(Some((request, _card_address))) => {
                 info!(
                     "Pump (no lider) Received RefuelRequest: company_id={}, card_id={}, liters={}",
                     request.company_id, request.card_id, request.liters
@@ -136,49 +141,27 @@ impl Pump {
                     expense.company_id, expense.card_id, expense.total
                 );
 
-                // Send expense to leader pump
+                if let Some(leader_addr) = service_station_address {
+                    Self::send_message_to_lider(leader_addr, expense.clone()).await?;
+                    info!("Forwarded expense to leader pump.");
+                } else {
+                    error!("No leader pump assigned; cannot forward expense");
+                }
+
                 //guardar expense en buffered expenses
                 // recibir respuesta
                 // enviar resultado a tarjeta
                 Ok(())
             }
             Ok(None) => {
-                // Not a RefuelRequest (other MessagesPump variant) — ignore for the card listener.
                 info!("Received non-refuel message from {}, ignoring.", peer_addr);
                 Ok(())
             }
-            Err(e) => {
-                // Propagate parsing/receiving errors upward.
-                Err(e)
-            }
+            Err(e) => Err(e),
         }
     }
 
-    async fn find_available_pump(pumps: &Arc<Mutex<Vec<Addr<Pump>>>>) -> Option<Addr<Pump>> {
-        let pumps = pumps.lock().unwrap().clone(); // Clone the data to avoid holding the lock
-        for pump in pumps.iter() {
-            let result = timeout(Duration::from_millis(10), pump.send(NotifyAvailability)).await;
-
-            match result {
-                Ok(Ok(is_available)) if is_available => {
-                    info!("Pump {:?} is available and will handle the request.", pump);
-                    return Some(pump.clone()); // Return the available pump
-                }
-                Ok(Ok(_)) => {
-                    info!("Pump is not available.");
-                }
-                Ok(Err(e)) => {
-                    error!("Failed to send NotifyAvailability to pump: {}", e);
-                }
-                Err(_) => {
-                    info!("Pump {:?} did not respond in time.", pump);
-                }
-            }
-        }
-        None
-    }
-
-    async fn send_message_to_lider(pump: Addr<Pump>, msg: MessagesPump) -> Result<(), String> {
+    async fn send_message_to_lider(pump: Addr<Pump>, msg: Expense) -> Result<(), String> {
         match pump.send(msg).await {
             Ok(_) => Ok(()),
             Err(e) => Err(format!("Failed to send message to pump: {}", e)),
@@ -224,7 +207,7 @@ impl Pump {
         tokio::net::TcpListener::bind(address).await
     }
 
-    pub fn run(&self, ctx: &mut Context<Self>) {
+    pub fn run(&self, _ctx: &mut Context<Self>) {
         if !self.is_leader {
             self.listen_for_card_connection();
         }
@@ -349,6 +332,11 @@ impl Handler<Start> for Pump {
             if !*leader_assigned {
                 self.is_leader = true;
                 *leader_assigned = true;
+                // mark leader and store leader address so other pumps can forward to it
+                let leader = ctx.address();
+                self.service_station_address = Some(leader.clone());
+                // also update the shared leader handle so listeners can find it
+                *self.leader_addr.lock().unwrap() = Some(leader.clone());
                 info!(
                     "This pump became the leader. The listener will report the bound address shortly."
                 );
