@@ -66,6 +66,7 @@ impl Card {
                                         Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
                                             let fuel_complete = FuelComplete { request, success };
                                             card_addr.do_send(fuel_complete);
+                                            break;
                                         }
                                         Ok(_) => {
                                             debug!("Unexpected message variant for FuelComplete");
