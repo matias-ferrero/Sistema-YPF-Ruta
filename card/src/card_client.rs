@@ -1,5 +1,6 @@
 use actix::{Actor, Addr};
 use common::constants::ADDRESS_SERVICE_STATION;
+use log::debug;
 use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
 use tokio::sync::mpsc;
 
@@ -51,7 +52,6 @@ impl CardClient {
     }
 
     fn choose_gas_pump(&self) -> Result<String> {
-        // TODO: Print list of available gas pumps
         print!(
             "Enter gas pump address (default: {}): ",
             ADDRESS_SERVICE_STATION
@@ -99,7 +99,7 @@ impl CardClient {
                 }
             }
             None => {
-                eprintln!("Failed to receive charge completion notification");
+                debug!("Failed to receive charge completion notification");
             }
         }
     }
