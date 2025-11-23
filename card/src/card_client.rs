@@ -1,5 +1,6 @@
 use actix::{Actor, Addr};
 use common::constants::ADDRESS_SERVICE_STATION;
+use log::debug;
 use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
 use tokio::sync::mpsc;
 
@@ -34,24 +35,17 @@ impl CardClient {
         let card = Card::new(self.company_id, self.card_id, &gas_pump_address, tx)?;
         let card_addr = card.start();
 
-        loop {
-            let liters: u32 = self.choose_liters_to_load()?;
+        let liters: u32 = self.choose_liters_to_load()?;
 
-            self.send_fuel_request(&card_addr, liters);
-            self.waiting_for_charge_completion(&mut rx).await;
+        self.send_fuel_request(&card_addr, liters);
+        self.waiting_for_charge_completion(&mut rx).await;
 
-            let continue_ = self.ask_user_continue()?;
-            if !continue_ {
-                println!("Exiting Card Client.");
-                break;
-            }
-        }
+        drop(card_addr);
 
         Ok(())
     }
 
     fn choose_gas_pump(&self) -> Result<String> {
-        // TODO: Print list of available gas pumps
         print!(
             "Enter gas pump address (default: {}): ",
             ADDRESS_SERVICE_STATION
@@ -99,17 +93,8 @@ impl CardClient {
                 }
             }
             None => {
-                eprintln!("Failed to receive charge completion notification");
+                debug!("Failed to receive charge completion notification");
             }
         }
-    }
-
-    fn ask_user_continue(&self) -> Result<bool> {
-        print!("Do you want to make another fuel request? (y/n): ");
-        stdout().flush()?;
-        let mut response = String::new();
-        stdin().read_line(&mut response)?;
-        let response = response.trim().to_lowercase();
-        Ok(response == "y")
     }
 }

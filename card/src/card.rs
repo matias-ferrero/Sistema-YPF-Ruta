@@ -1,6 +1,7 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
+use log::debug;
 use std::io::Result;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::sync::mpsc;
@@ -53,7 +54,7 @@ impl Card {
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        println!("Card reader task cancelled gracefully");
+                        debug!("Card reader task cancelled gracefully");
                         break;
                     }
 
@@ -65,29 +66,30 @@ impl Card {
                                         Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
                                             let fuel_complete = FuelComplete { request, success };
                                             card_addr.do_send(fuel_complete);
+                                            break;
                                         }
                                         Ok(_) => {
-                                            eprintln!("Unexpected message variant for FuelComplete");
+                                            debug!("Unexpected message variant for FuelComplete");
                                         }
                                         Err(e) => {
-                                            eprintln!("Error parsing FuelComplete: {}", e);
+                                            debug!("Error parsing FuelComplete: {}", e);
                                             break;
                                         }
                                     }
                                 }
                                 _ => {
-                                    eprintln!("Unexpected MsgType received: {:?}", msg_type);
+                                    debug!("Unexpected MsgType received: {:?}", msg_type);
                                 }
                             },
-                            Err(e) => {
-                                eprintln!("Connection to gas pump closed: {}", e);
+                            Err(_) => {
+                                debug!("Connection to gas pump closed");
                                 break;
                             }
                         }
                     }
                 }
             }
-            println!("Card TCP reader task terminated");
+            debug!("Card TCP reader task terminated");
         });
     }
 }
@@ -112,11 +114,11 @@ impl Actor for Card {
                     actor.spawn_reader_task(reader, cancel_token, card_addr);
                 }
                 Err(e) => {
-                    eprintln!(
+                    debug!(
                         "Failed to connect to gas pump at {}: {}",
                         actor.gas_pump_address, e
                     );
-                    eprintln!("Terminating program - cannot proceed without gas pump connection");
+                    debug!("Terminating program - cannot proceed without gas pump connection");
                     System::current().stop();
                     std::process::exit(1);
                 }
@@ -128,13 +130,13 @@ impl Actor for Card {
     fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
         if let Some(token) = &self.reader_task_cancel_token {
             token.cancel();
-            println!("Cancelling Card reader task...");
+            debug!("Cancelling Card reader task...");
         }
         actix::Running::Stop
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        println!("Card actor stopped");
+        debug!("Card actor stopped");
     }
 }
 
@@ -159,17 +161,17 @@ impl Handler<FuelRequest> for Card {
                 actor.tcp_writer = Some(writer);
                 match result {
                     Ok(()) => {
-                        println!("FuelRequest sent to gas pump");
+                        debug!("FuelRequest sent to gas pump");
                     }
                     Err(e) => {
-                        eprintln!("Failed to send FuelRequest to gas pump: {}", e);
+                        debug!("Failed to send FuelRequest to gas pump: {}", e);
                     }
                 }
             });
 
             ctx.wait(fut);
         } else {
-            eprintln!("TCP writer not available");
+            debug!("TCP writer not available");
         }
     }
 }
@@ -179,9 +181,9 @@ impl Handler<FuelComplete> for Card {
 
     fn handle(&mut self, msg: FuelComplete, _ctx: &mut Self::Context) -> Self::Result {
         if let Err(e) = self.fuel_complete_sender.send(msg) {
-            eprintln!("Failed to send FuelComplete to CardClient: {}", e);
+            debug!("Failed to send FuelComplete to CardClient: {}", e);
         } else {
-            println!("Sent FuelComplete to CardClient via mpsc channel");
+            debug!("Sent FuelComplete to CardClient via mpsc channel");
         }
     }
 }
