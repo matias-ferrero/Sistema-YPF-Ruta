@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::convert::TryInto;
 use std::mem::size_of;
 use std::net::UdpSocket;
+use std::sync::mpsc::Sender;
 use std::sync::{Arc, Condvar, Mutex};
 
 use std::thread;
@@ -22,10 +23,22 @@ pub struct LeaderElection {
     stop: Arc<(Mutex<bool>, Condvar)>,
     peers: Vec<u32>,
     pumps: HashMap<String, bool>, // puerto, activo
+    leader_notify: Option<Sender<LeaderEvent>>,
+}
+
+/// Events emitted by the election engine to the owner component
+#[derive(Debug, Clone)]
+pub enum LeaderEvent {
+    Election(usize),    // election started by given id
+    Coordinator(usize), // coordinator elected with given id
 }
 
 impl LeaderElection {
-    pub fn new(local_addr: &str, pumps: HashMap<String, bool>) -> LeaderElection {
+    pub fn new(
+        local_addr: &str,
+        pumps: HashMap<String, bool>,
+        leader_notify: Option<Sender<LeaderEvent>>,
+    ) -> LeaderElection {
         // Build sorted list of port numbers from the pumps map keys
         let mut ports: Vec<u32> = pumps.keys().filter_map(|k| k.parse::<u32>().ok()).collect();
         ports.sort_unstable();
@@ -48,6 +61,7 @@ impl LeaderElection {
             stop: Arc::new((Mutex::new(false), Condvar::new())),
             peers: ports,
             pumps,
+            leader_notify,
         };
 
         let mut clone = ret.clone();
@@ -107,6 +121,10 @@ impl LeaderElection {
     fn send_election(&self) {
         // P envía el mensaje ELECTION a todos los procesos que tengan número mayor
         let msg = self.id_to_msg(b'E');
+        // notify owner that an election was started by this id
+        if let Some(sender) = &self.leader_notify {
+            let _ = sender.send(LeaderEvent::Election(self.id));
+        }
         for &peer_port in &self.peers {
             let peer_id = peer_port as usize;
             if peer_id > self.id {
@@ -131,6 +149,9 @@ impl LeaderElection {
         }
         *self.leader_id.0.lock().unwrap() = Some(self.id);
         self.leader_id.1.notify_all();
+        if let Some(sender) = &self.leader_notify {
+            let _ = sender.send(LeaderEvent::Coordinator(self.id));
+        }
     }
 
     fn receiver(&mut self) {
@@ -161,6 +182,9 @@ impl LeaderElection {
                     println!("[{}] recibí nuevo coordinador {}", self.id, id_from);
                     *self.leader_id.0.lock().unwrap() = Some(id_from);
                     self.leader_id.1.notify_all();
+                    if let Some(sender) = &self.leader_notify {
+                        let _ = sender.send(LeaderEvent::Coordinator(id_from));
+                    }
                 }
                 _ => {
                     println!("[{}] ??? {}", self.id, id_from);
@@ -223,6 +247,7 @@ impl LeaderElection {
             stop: self.stop.clone(),
             peers: self.peers.clone(),
             pumps: self.pumps.clone(),
+            leader_notify: self.leader_notify.clone(),
         }
     }
 }

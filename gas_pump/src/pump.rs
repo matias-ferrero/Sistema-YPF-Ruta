@@ -1,15 +1,20 @@
-use crate::message::{Coordinator, Election, FindLeader, GetLeaderInfo, SetLeader, UpdatePumps};
-use actix::{Actor, Addr, Context, Handler};
+use crate::message::{
+    Coordinator, Election, FindLeader, GetLeaderInfo, SetLeader, TcpFuelRequest, UpdatePumps,
+};
+use actix::{Actor, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::message::Expense;
 use common::message::{FuelRequest, MessagesPump};
 use common::message::{RefuelRequest, SetAddress, Start};
 
-use common::leader_election::LeaderElection;
+use common::leader_election::{LeaderElection, LeaderEvent};
 use common::message::FuelRequestData;
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::{debug, error, info};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Instant;
 use std::{
     collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
@@ -25,11 +30,14 @@ pub struct Pump {
     pub mailbox_expenses_lider: VecDeque<Expense>,
     pub buffered_expenses_pump: VecDeque<Expense>,
     pub is_leader: bool,
-    pub leader_assigned: Arc<Mutex<bool>>,
+    pub leader_assigned: bool,
     pub service_station_address: Option<Addr<Pump>>,
-    pub leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+    pub leader_addr: Option<Addr<Pump>>,
     pub leader_port: Option<u32>,
+    pub listener_started: bool,
     pub election: Option<LeaderElection>,
+    pub last_election: Option<Instant>,
+    pub self_addr: Option<Addr<Pump>>,
     //TODO admin regional
 }
 impl Actor for Pump {
@@ -38,8 +46,8 @@ impl Actor for Pump {
 impl Pump {
     pub fn new(
         pumps: HashMap<String, bool>,
-        leader_assigned: Arc<Mutex<bool>>,
-        leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+        _leader_assigned: Arc<Mutex<bool>>,
+        _leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
     ) -> Self {
         Self {
             address: String::new(),
@@ -48,12 +56,15 @@ impl Pump {
             mailbox_expenses_lider: VecDeque::new(),
             buffered_expenses_pump: VecDeque::new(),
             is_leader: false,
-            leader_assigned,
+            leader_assigned: false,
             service_station_address: None,
-            leader_addr,
+            leader_addr: None,
+            self_addr: None,
             addr_pumps: HashMap::new(),
             leader_port: None,
+            listener_started: false,
             election: None,
+            last_election: None,
         }
     }
 
@@ -78,21 +89,32 @@ impl Pump {
             pump
         });
 
+        // inform the actor about its own Addr so it can start listeners
+        // without requiring `ctx.address()` in multiple places
+        actor_addr.do_send(crate::message::SetSelfAddr {
+            addr: actor_addr.clone(),
+        });
+
         actor_addr
     }
 
-    pub fn listen_for_card_connection(&self) {
+    pub fn listen_for_card_connection(&mut self, pump_addr: Addr<Pump>) {
+        if self.listener_started {
+            return;
+        }
+        self.listener_started = true;
         let addr = self.address.clone();
-        self.start_listener(&addr, self.leader_addr.clone());
+        self.start_listener(&addr, pump_addr);
     }
-    pub fn start_listener(&self, address: &str, leader_handle: Arc<Mutex<Option<Addr<Pump>>>>) {
+
+    pub fn start_listener(&self, address: &str, pump_addr: Addr<Pump>) {
         let address = address.to_string();
         tokio::spawn(async move {
-            Self::run_tcp_listener(address, leader_handle).await;
+            Self::run_tcp_listener(address, pump_addr).await;
         });
     }
 
-    async fn run_tcp_listener(address: String, leader_handle: Arc<Mutex<Option<Addr<Pump>>>>) {
+    async fn run_tcp_listener(address: String, pump_addr: Addr<Pump>) {
         let listener = match TcpListener::bind(&address).await {
             Ok(l) => {
                 info!("pump successfully bound to {}", address);
@@ -108,9 +130,9 @@ impl Pump {
             match listener.accept().await {
                 Ok((stream, peer_addr)) => {
                     let peer_addr = peer_addr.to_string();
-                    let leader_handle = leader_handle.clone();
+                    let pump_addr = pump_addr.clone();
                     tokio::spawn(async move {
-                        Self::handle_tcp_stream(stream, peer_addr, leader_handle).await;
+                        Self::handle_tcp_stream(stream, peer_addr, pump_addr).await;
                     });
                 }
                 Err(e) => {
@@ -124,7 +146,7 @@ impl Pump {
     async fn handle_tcp_stream(
         stream: tokio::net::TcpStream,
         peer_addr: String,
-        leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
+        pump_addr: Addr<Pump>,
     ) {
         let (mut reader, mut writer) = stream.into_split();
 
@@ -136,20 +158,23 @@ impl Pump {
                     return;
                 }
             };
+        // Forward parsed request to the pump actor and await ack. The pump
+        // actor owns the current leader Addr so no Mutex is necessary.
+        let ack = match pump_addr
+            .send(crate::message::TcpFuelRequest {
+                request: req_data.clone(),
+                card_address: card_addr.clone(),
+            })
+            .await
+        {
+            Ok(ack) => ack,
+            Err(e) => {
+                error!("failed to send TcpFuelRequest to pump actor: {}", e);
+                false
+            }
+        };
 
-        let leader_opt = leader_handle.lock().unwrap().clone();
-
-        let leader_ack =
-            match Self::process_fuel_request(req_data.clone(), card_addr.clone(), leader_opt).await
-            {
-                Ok(ack) => ack,
-                Err(e) => {
-                    error!("process_fuel_request error: {}", e);
-                    false
-                }
-            };
-
-        if let Err(e) = Self::send_fuel_complete(&mut writer, &req_data, leader_ack).await {
+        if let Err(e) = Self::send_fuel_complete(&mut writer, &req_data, ack).await {
             error!("failed to reply to card {}: {}", peer_addr, e);
         }
     }
@@ -251,9 +276,11 @@ impl Pump {
         }
     }
 
-    pub fn run(&self, _ctx: &mut Context<Self>) {
+    pub fn run(&mut self, _ctx: &mut Context<Self>) {
+        // run is kept minimal; the listener is started from the `Start`
+        // handler (so we can obtain the pump Addr and avoid sharing a Mutex).
         if !self.is_leader {
-            self.listen_for_card_connection();
+            // listener will be started from Start handler
         }
     }
 
@@ -314,7 +341,60 @@ impl Handler<UpdatePumps> for Pump {
             self.pumps.insert(format!("{}", port), true);
         }
 
-        self.election = Some(LeaderElection::new(&self.address, self.pumps.clone()));
+        // create notification channel so the election engine can notify us
+        let (tx, rx) = mpsc::channel::<LeaderEvent>();
+        self.election = Some(LeaderElection::new(
+            &self.address,
+            self.pumps.clone(),
+            Some(tx),
+        ));
+
+        // clone addrs for the background thread that will translate election events
+        let addrs = self.addr_pumps.clone();
+        thread::spawn(move || {
+            while let Ok(evt) = rx.recv() {
+                match evt {
+                    LeaderEvent::Coordinator(id) => {
+                        for (_port, addr) in addrs.iter() {
+                            let _ = addr.do_send(SetLeader {
+                                leader_port: id as u32,
+                            });
+                        }
+                    }
+                    LeaderEvent::Election(id) => {
+                        for (_port, addr) in addrs.iter() {
+                            let _ = addr.do_send(Election {
+                                sender_port: id as u32,
+                            });
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+impl Handler<TcpFuelRequest> for Pump {
+    type Result = ResponseFuture<bool>;
+
+    fn handle(&mut self, msg: TcpFuelRequest, _ctx: &mut Self::Context) -> Self::Result {
+        // capture current leader Addr (actor-local) and forward the
+        // request using the existing async helper; return ack boolean.
+        let leader = self.leader_addr.clone();
+        let req = msg.request;
+        let card_addr = msg.card_address.clone();
+
+        let fut = async move {
+            match Pump::process_fuel_request(req, card_addr, leader).await {
+                Ok(ack) => ack,
+                Err(e) => {
+                    error!("process_fuel_request error in actor handler: {}", e);
+                    false
+                }
+            }
+        };
+
+        Box::pin(fut)
     }
 }
 
@@ -323,15 +403,31 @@ impl Handler<Election> for Pump {
 
     fn handle(&mut self, _msg: Election, _ctx: &mut Self::Context) -> Self::Result {
         info!("Pump {} received Election message", self.address);
-        // Trigger a local election run if the election engine exists
+        // Debounce frequent election triggers: ignore if we triggered recently
+        let now = Instant::now();
+        if let Some(last) = self.last_election {
+            if now.duration_since(last).as_millis() < 500 {
+                debug!(
+                    "Ignoring rapid Election trigger ({} ms)",
+                    now.duration_since(last).as_millis()
+                );
+                return;
+            }
+        }
+        self.last_election = Some(now);
+
+        // Trigger a local election run if the election engine exists.
+        // The election instance is expected to be created in `UpdatePumps`.
         if let Some(election) = &self.election {
             election.trigger_election();
         } else {
-            // create an election instance if missing
-            self.election = Some(LeaderElection::new(&self.address, self.pumps.clone()));
-            if let Some(election) = &self.election {
-                election.trigger_election();
-            }
+            // If we don't have an election instance, log and ignore the trigger.
+            // This enforces the invariant that each pump creates its election
+            // in the UpdatePumps flow (so every pump owns its election).
+            error!(
+                "Pump {} received Election but has no LeaderElection instance",
+                self.address
+            );
         }
     }
 }
@@ -345,7 +441,16 @@ impl Handler<SetLeader> for Pump {
             self.address, msg.leader_port
         );
 
-        // parse my port
+        // If we already know this leader, ignore duplicate SetLeader messages
+        if self.leader_port == Some(msg.leader_port) {
+            debug!(
+                "Duplicate SetLeader for same leader {} ignored",
+                msg.leader_port
+            );
+            return;
+        }
+
+        // parse my port and set leader state
         let my_port_opt = self
             .address
             .rsplit(':')
@@ -356,21 +461,22 @@ impl Handler<SetLeader> for Pump {
         self.is_leader = is_me;
         self.leader_port = Some(msg.leader_port);
 
-        // update leader_assigned flag
-        if let Ok(mut guard) = self.leader_assigned.lock() {
-            *guard = true;
-        }
-
-        // update leader_addr from addr_pumps map if available
+        // update leader_assigned flag and leader_addr (actor-local)
+        self.leader_assigned = true;
         let leader_addr_opt = self.addr_pumps.get(&msg.leader_port).cloned();
-        if let Ok(mut laddr) = self.leader_addr.lock() {
-            *laddr = leader_addr_opt;
-        }
+        self.leader_addr = leader_addr_opt;
 
         if !self.is_leader {
             // non-leader pumps should listen for card connections
-            // start_listener will spawn the listener if needed
-            self.listen_for_card_connection();
+            // start_listener will spawn the listener if needed; use stored self Addr
+            if let Some(pump_addr) = self.self_addr.clone() {
+                self.listen_for_card_connection(pump_addr);
+            } else {
+                error!(
+                    "Pump {} cannot start listener: self_addr not set",
+                    self.address
+                );
+            }
         } else {
             info!("Pump {} is now leader", self.address);
         }
@@ -394,15 +500,9 @@ impl Handler<Coordinator> for Pump {
             Some(p) => p == sender_port,
             None => false,
         };
-
-        if let Ok(mut guard) = self.leader_assigned.lock() {
-            *guard = true;
-        }
-
+        self.leader_assigned = true;
         let leader_addr_opt = self.addr_pumps.get(&sender_port).cloned();
-        if let Ok(mut laddr) = self.leader_addr.lock() {
-            *laddr = leader_addr_opt;
-        }
+        self.leader_addr = leader_addr_opt;
     }
 }
 
@@ -440,7 +540,28 @@ impl Handler<Start> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
+        // start listener here (actor stored its own Addr via SetSelfAddr)
+        if let Some(pump_addr) = self.self_addr.clone() {
+            self.listen_for_card_connection(pump_addr);
+        } else {
+            error!(
+                "Start received before self_addr was set for {}",
+                self.address
+            );
+        }
         self.run(ctx);
+    }
+}
+
+impl Handler<crate::message::SetSelfAddr> for Pump {
+    type Result = ();
+
+    fn handle(
+        &mut self,
+        msg: crate::message::SetSelfAddr,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
+        self.self_addr = Some(msg.addr);
     }
 }
 

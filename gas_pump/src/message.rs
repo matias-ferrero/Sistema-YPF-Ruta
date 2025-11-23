@@ -33,6 +33,14 @@ pub struct FindLeader {
     pub requester_port: u32,
 }
 
+// Message sent from the TCP listener task to the pump actor carrying a
+// parsed fuel request received over TCP (from a card). The pump actor
+// will process it (forward to leader) and return an ack boolean.
+pub struct TcpFuelRequest {
+    pub request: common::message::FuelRequestData,
+    pub card_address: String,
+}
+
 impl actix::Message for FindLeader {
     type Result = Option<u32>;
 }
@@ -42,6 +50,19 @@ impl actix::Message for SetLeader {
 }
 impl actix::Message for GetLeaderInfo {
     type Result = Option<u32>;
+}
+
+impl actix::Message for TcpFuelRequest {
+    type Result = bool;
+}
+
+// Internal message used to inform the actor about its own Addr
+pub struct SetSelfAddr {
+    pub addr: Addr<crate::pump::Pump>,
+}
+
+impl actix::Message for SetSelfAddr {
+    type Result = ();
 }
 
 impl actix::Message for Election {
