@@ -1,59 +1,31 @@
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
+use log::{error, info};
 use std::env;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
 
-#[tokio::main]
+mod admin_actor;
+mod admin_client;
+use admin_client::CompanyAdminClient;
+
+#[actix_rt::main]
 async fn main() {
-    let args: Vec<String> = env::args().collect();
+    env_logger::init();
 
+    let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        eprintln!("Uso: company_admin <company_id>");
+        error!("Uso: company_admin <company_id>");
         return;
     }
 
-    let company_id = &args[1];
-    let addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
-
-    println!("[COMPANY ADMIN] Conectandose a {}", addr);
-
-    let stream = match TcpStream::connect(addr).await {
-        Ok(s) => {
-            println!("[COMPANY ADMIN] Conectado!");
-            s
-        }
-        Err(e) => {
-            eprintln!("[COMPANY ADMIN] Error al conectar: {}", e);
+    let company_id: u32 = match args[1].parse() {
+        Ok(id) => id,
+        Err(_) => {
+            error!("Error: Company ID must be a valid number");
             return;
         }
     };
 
-    // split de stream en reader + writer
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
-
-    // primero se envia solo el msj "COMPANY"
-    // luego se envia el company_id
-    let msg = format!("COMPANY {}\n", company_id);
-    writer.write_all(msg.as_bytes()).await.unwrap();
-    writer.flush().await.unwrap();
-
-    println!("[COMPANY ADMIN] Enviado company_id inicial: {}", company_id);
-    println!("[COMPANY ADMIN] Esperando mensajes del servidor...");
-
-    // luego, se lee indefinidamente cualquier respuesta del server
-    let mut line = String::new();
-
-    loop {
-        line.clear();
-
-        let bytes = reader.read_line(&mut line).await.unwrap();
-
-        if bytes == 0 {
-            println!("[COMPANY ADMIN] El servidor cerró la conexión.");
-            break;
-        }
-
-        println!("[SERVER me dijo:] => {}", line.trim());
+    let client = CompanyAdminClient::new(company_id);
+    match client.run().await {
+        Ok(()) => (),
+        Err(e) => info!("ERROR: {}", e),
     }
 }

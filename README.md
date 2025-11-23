@@ -20,8 +20,20 @@ TODO:
 cargo run --package gas_pump -- <id>
 ```
 
-# empresa
+# EmpresaHandler
 
 ```
 cargo run --package company
+```
+
+# AdminEmpresa
+
+```
+cargo run --package company_admin -- <company_id>
+```
+
+# AdminRegional
+
+```
+cargo run --package regional_admin -- <reg_admin_id>
 ```

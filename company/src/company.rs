@@ -1,13 +1,13 @@
-use actix::{Actor, Addr, AsyncContext, Context, StreamHandler};
-use tokio::io::AsyncBufReadExt;
-use tokio::io::{BufReader, split};
+use actix::{Actor, ActorFutureExt, Addr, AsyncContext, Context, Handler, WrapFuture};
+use std::collections::HashMap;
 use tokio::net::TcpStream;
-use tokio_stream::wrappers::LinesStream;
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+use tokio::task;
 
 use crate::registry::{RegisterCompany, RegistryActor};
-use common::connection::{TcpMessage, TcpSender};
-use common::message::SendMessageToCompany;
-use std::collections::HashMap;
+use common::messages_company_admin::MsgType;
+use common::messages_company_admin::*;
+use common::tcp_protocol::TCPProtocol;
 
 #[derive(Debug, Clone)]
 pub struct Gasto {
@@ -27,13 +27,11 @@ pub struct Card {
     pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
 }
 
-// =========================
-// CompanyHandler Actor Definition
-// =========================
 #[allow(dead_code)]
 pub struct CompanyHandler {
     company_id: String,
-    tcp_sender: Addr<TcpSender>,
+    reader: Option<OwnedReadHalf>,
+    writer: Option<OwnedWriteHalf>,
     registry: Addr<RegistryActor>,
     balance: f64,
     cards: HashMap<u32, Card>,
@@ -46,31 +44,108 @@ impl CompanyHandler {
         registry: Addr<RegistryActor>,
         company_id: String,
     ) -> Self {
-        let (read, write) = split(stream);
+        let (reader, writer) = stream.into_split();
 
-        // se crea el actor que escribe por socket
-        let tcp_sender = TcpSender::new(write).start();
-
-        // se crea y el stream de lectura (línea por línea)
-        let reader = BufReader::new(read);
-        let lines_stream = LinesStream::new(reader.lines());
-
-        // esto registra el stream para que `handle()` se llame por cada línea recibida en el skt
-        CompanyHandler::add_stream(lines_stream, ctx);
-
-        // REGISTRO en el Registry
         registry.do_send(RegisterCompany {
             company_id: company_id.clone(),
             addr: ctx.address(),
         });
 
         println!("[CompanyHandler {}] Empresa conectada!", company_id);
+
         CompanyHandler {
             company_id,
-            tcp_sender,
+            reader: Some(reader),
+            writer: Some(writer),
             registry,
             balance: 0.0,
             cards: HashMap::new(),
+        }
+    }
+
+    fn spawn_read_loop(&mut self, ctx: &mut Context<Self>) {
+        let mut reader = self.reader.take().expect("reader missing");
+        let addr = ctx.address();
+
+        task::spawn(async move {
+            loop {
+                let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
+                    Ok(t) => t,
+                    Err(e) => {
+                        println!("read error: {}", e);
+                        break;
+                    }
+                };
+
+                let payload: serde_json::Value =
+                    match TCPProtocol::receive_msg_from_reader(&mut reader).await {
+                        Ok(v) => v,
+                        Err(e) => {
+                            println!("payload error: {}", e);
+                            break;
+                        }
+                    };
+
+                match msg_type {
+                    MsgType::PedirSaldoTotal => {
+                        addr.do_send(PedirSaldoTotal);
+                    }
+
+                    MsgType::CargarSaldo => {
+                        let monto = payload["monto"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(CargarSaldo { monto });
+                    }
+
+                    MsgType::ChequearLimite => {
+                        let tarjeta_id = payload["tarjeta_id"].as_str().unwrap_or("").to_string();
+                        addr.do_send(ChequearLimite { tarjeta_id });
+                    }
+
+                    MsgType::EstablecerSaldoVehiculo => {
+                        let tarjeta_id = payload["tarjeta_id"].as_str().unwrap_or("").to_string();
+                        let monto = payload["monto"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(EstablecerSaldoVehiculo { tarjeta_id, monto });
+                    }
+
+                    MsgType::VisualizarGastos => {
+                        let fecha = payload["fecha"].as_str().unwrap_or("").to_string();
+                        addr.do_send(VisualizarGastos { fecha });
+                    }
+                }
+            }
+
+            println!("[CompanyHandler] conexión cerrada");
+        });
+    }
+
+    pub fn send_msg<T: serde::Serialize>(
+        &mut self,
+        ctx: &mut Context<Self>,
+        msg_type: MsgType,
+        payload: &T,
+    ) {
+        let serialized = match serde_json::to_string(payload) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("serialize error: {}", e);
+                return;
+            }
+        };
+
+        if let Some(mut writer) = self.writer.take() {
+            let fut = async move {
+                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
+                (writer, res)
+            }
+            .into_actor(self)
+            .map(|(writer, res), actor, _ctx| {
+                actor.writer = Some(writer);
+                if let Err(e) = res {
+                    eprintln!("send error: {}", e);
+                }
+            });
+
+            ctx.spawn(fut);
         }
     }
 
@@ -181,47 +256,115 @@ impl CompanyHandler {
 impl Actor for CompanyHandler {
     type Context = Context<Self>;
 
+    fn started(&mut self, ctx: &mut Self::Context) {
+        println!("[COMPANY {}] Actor started.", self.company_id);
+        self.spawn_read_loop(ctx);
+    }
+
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         println!(
-            "[COMPANY {}] Actor detenido. Balance final: {}. Tarjetas gestionadas: {}.",
+            "[COMPANY {}] Actor detenido. Balance final: {}. Tarjetas: {}.",
             self.company_id,
-            self.balance,     // Usando account_balance
-            self.cards.len()  // Usando cards
+            self.balance,
+            self.cards.len()
         );
     }
 }
 
-/// ===============
-/// LECTURA del socket
-/// ===============
-/// Llega cada línea del stream TCP como un String.
-impl StreamHandler<Result<String, std::io::Error>> for CompanyHandler {
-    fn handle(&mut self, item: Result<String, std::io::Error>, _ctx: &mut Self::Context) {
-        let Ok(line) = item else {
-            println!("[CompanyHandler] Error leyendo: {:?}", item);
-            return;
+impl Handler<PedirSaldoTotal> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, _msg: PedirSaldoTotal, ctx: &mut Self::Context) {
+        let payload = serde_json::json!({
+            "saldo_total": self.balance
+        });
+
+        self.send_msg(ctx, MsgType::PedirSaldoTotal, &payload);
+    }
+}
+
+impl Handler<CargarSaldo> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: CargarSaldo, ctx: &mut Self::Context) {
+        self.balance += msg.monto as f64;
+
+        let payload = serde_json::json!({
+            "nuevo_saldo": self.balance
+        });
+
+        self.send_msg(ctx, MsgType::CargarSaldo, &payload);
+    }
+}
+
+impl Handler<ChequearLimite> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: ChequearLimite, ctx: &mut Self::Context) {
+        let id = msg.tarjeta_id.parse::<u32>().unwrap_or(0);
+
+        let payload = match self.cards.get(&id) {
+            Some(card) => serde_json::json!({
+                "tarjeta_id": id,
+                "limite": card.saldo_actual
+            }),
+            None => serde_json::json!({
+                "error": format!("Tarjeta {} no encontrada", id)
+            }),
         };
 
-        // resto de mensajes = JSON del protocolo (seguro cambie)
-        match serde_json::from_str::<SendMessageToCompany>(&line) {
-            Ok(SendMessageToCompany::GetLimit {
-                op_code: _,
-                card_id,
-            }) => {
-                println!("Received GetLimit for card_id {}", card_id);
+        self.send_msg(ctx, MsgType::ChequearLimite, &payload);
+    }
+}
 
-                // TODO reemplazar por lógica real
-                let limit = "5000\n".to_string();
+impl Handler<EstablecerSaldoVehiculo> for CompanyHandler {
+    type Result = ();
 
-                // este tcp sender deberia ser hacia la entidad de "abajo",
-                // (tarjeta?) que esta pidiendo obtener su limite
-                self.tcp_sender.do_send(TcpMessage(limit));
-            }
+    fn handle(&mut self, msg: EstablecerSaldoVehiculo, ctx: &mut Self::Context) {
+        let id = msg.tarjeta_id.parse::<u32>().unwrap_or(0);
 
-            Err(e) => {
-                println!("Failed to parse JSON {:?} | raw={}", e, line);
-                self.tcp_sender.do_send(TcpMessage("ERROR_PARSE\n".into()));
-            }
-        }
+        let payload = if let Some(card) = self.cards.get_mut(&id) {
+            card.saldo_actual = msg.monto as f64;
+            serde_json::json!({
+                "tarjeta_id": id,
+                "nuevo_saldo": card.saldo_actual
+            })
+        } else {
+            serde_json::json!({
+                "error": format!("Tarjeta {} no encontrada", id)
+            })
+        };
+
+        self.send_msg(ctx, MsgType::EstablecerSaldoVehiculo, &payload);
+    }
+}
+
+impl Handler<VisualizarGastos> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: VisualizarGastos, ctx: &mut Self::Context) {
+        let fecha = msg.fecha;
+
+        let gastos: Vec<_> = self
+            .cards
+            .values()
+            .flat_map(|c| c.gastos_recientes.iter())
+            .filter(|g| g.timestamp.contains(&fecha))
+            .map(|g| {
+                serde_json::json!({
+                    "card_id": g.card_id,
+                    "descripcion": g.descripcion,
+                    "monto": g.monto,
+                    "timestamp": g.timestamp
+                })
+            })
+            .collect();
+
+        let payload = serde_json::json!({
+            "fecha": fecha,
+            "gastos": gastos,
+        });
+
+        self.send_msg(ctx, MsgType::VisualizarGastos, &payload);
     }
 }
