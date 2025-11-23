@@ -35,18 +35,12 @@ impl CardClient {
         let card = Card::new(self.company_id, self.card_id, &gas_pump_address, tx)?;
         let card_addr = card.start();
 
-        loop {
-            let liters: u32 = self.choose_liters_to_load()?;
+        let liters: u32 = self.choose_liters_to_load()?;
 
-            self.send_fuel_request(&card_addr, liters);
-            self.waiting_for_charge_completion(&mut rx).await;
+        self.send_fuel_request(&card_addr, liters);
+        self.waiting_for_charge_completion(&mut rx).await;
 
-            let continue_ = self.ask_user_continue()?;
-            if !continue_ {
-                println!("Exiting Card Client.");
-                break;
-            }
-        }
+        drop(card_addr);
 
         Ok(())
     }
