@@ -1,7 +1,10 @@
 use crate::pump::Pump;
+
+use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
 use common::message::Start;
 use log::{debug, error, info};
 use std::{
+    collections::HashMap,
     env, process,
     sync::{Arc, Mutex},
 };
@@ -25,7 +28,7 @@ fn parse_args() -> u32 {
     }
 }
 
-//TODO Check better ways to do the vector of address
+// TODO: Consider moving pump address bookkeeping into a dedicated component.
 #[actix_rt::main]
 async fn main() {
     // Parse arguments
@@ -33,11 +36,10 @@ async fn main() {
     env_logger::init();
     info!("Starting pumps with {} pumps", amount);
 
-    // Create a shared list of pumps
-    let shared_pumps = Arc::new(Mutex::new(Vec::new()));
+    let mut addr_pumps: HashMap<u32, actix::Addr<Pump>> = HashMap::new();
     let leader_assigned = Arc::new(Mutex::new(false));
 
-    use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
+    let mut pump_ports: HashMap<u32, bool> = HashMap::new();
 
     let leader_handle: Arc<Mutex<Option<actix::Addr<Pump>>>> = Arc::new(Mutex::new(None));
 
@@ -45,15 +47,21 @@ async fn main() {
         let port = PUMP_BASE_PORT + i;
         let bind_addr = format!("{}{}", ADDRESS_PUMP_BASE, port);
 
-        let pump = Pump::spawn_with_setup(
-            shared_pumps.clone(),
-            leader_assigned.clone(),
-            leader_handle.clone(),
-            bind_addr,
-        )
-        .await;
+        pump_ports.insert(port, true);
+
+        let pump =
+            Pump::spawn_with_setup(leader_assigned.clone(), leader_handle.clone(), bind_addr).await;
         debug!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
+
+        addr_pumps.insert(port, pump.clone());
+    }
+
+    for (_port, pump_addr) in addr_pumps.clone().into_iter() {
+        let update = pump::UpdatePumps {
+            addr_pumps: addr_pumps.clone(),
+        };
+        let _ = pump_addr.send(update).await;
     }
 
     debug!("Actix system running. Press Ctrl+C to stop.");

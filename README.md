@@ -11,12 +11,10 @@ cargo run --package card --bin card arg1 arg2
 
 TODO:
 
--   Hardcodeado las address de terminal y company_address
-
 # surtidor
 
 ```bash
-cargo run --package gas_pump -- <id>
+cargo run --package gas_pump -- <amount>
 ```
 
 # empresa

@@ -9,7 +9,7 @@ use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::{debug, error, info};
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
 };
 use tokio::net::tcp::OwnedWriteHalf;
@@ -17,7 +17,8 @@ use tokio::net::{TcpListener, UdpSocket};
 
 pub struct Pump {
     pub address: String,
-    pub pumps: Arc<Mutex<Vec<Addr<Pump>>>>, // cuidado MUtex
+    pub pumps: HashMap<String, bool>, // puerto, activo
+    pub addr_pumps: HashMap<u32, Addr<Pump>>,
     pub request_mailbox: VecDeque<RefuelRequest>,
     pub mailbox_expenses_lider: VecDeque<Expense>,
     pub buffered_expenses_pump: VecDeque<Expense>,
@@ -32,7 +33,7 @@ impl Actor for Pump {
 }
 impl Pump {
     pub fn new(
-        pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
+        pumps: HashMap<String, bool>,
         leader_assigned: Arc<Mutex<bool>>,
         leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
     ) -> Self {
@@ -46,18 +47,18 @@ impl Pump {
             leader_assigned,
             service_station_address: None,
             leader_addr,
+            addr_pumps: HashMap::new(),
         }
     }
 
     pub async fn spawn_with_setup(
-        pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
         leader_assigned: Arc<Mutex<bool>>,
         leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
         bind_addr: String,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
-                pumps.clone(),
+                HashMap::new(),
                 leader_assigned.clone(),
                 leader_handle.clone(),
             );
@@ -290,6 +291,34 @@ impl Pump {
     }
 }
 
+// Message used to update a pump with the current map of pump addresses
+pub struct UpdatePumps {
+    pub addr_pumps: HashMap<u32, Addr<Pump>>,
+}
+
+impl actix::Message for UpdatePumps {
+    type Result = ();
+}
+
+impl Handler<UpdatePumps> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: UpdatePumps, _ctx: &mut Self::Context) -> Self::Result {
+        info!(
+            "Pump {} received UpdatePumps with {} entries",
+            self.address,
+            msg.addr_pumps.len()
+        );
+
+        self.addr_pumps = msg.addr_pumps;
+
+        self.pumps.clear();
+        for (port, _addr) in self.addr_pumps.iter() {
+            self.pumps.insert(format!("{}", port), true);
+        }
+    }
+}
+
 impl Handler<SetAddress> for Pump {
     type Result = ();
 
@@ -309,10 +338,6 @@ impl Handler<Start> for Pump {
     fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
         debug!("Pump actor started.");
 
-        let addr = ctx.address();
-        let mut pumps = self.pumps.lock().unwrap();
-        pumps.push(addr);
-
         {
             let mut leader_assigned = self.leader_assigned.lock().unwrap();
             if !*leader_assigned {
@@ -328,10 +353,6 @@ impl Handler<Start> for Pump {
             }
         }
 
-        debug!(
-            "Pump added to the shared list. Total pumps: {}",
-            pumps.len()
-        );
         self.run(ctx);
     }
 }
