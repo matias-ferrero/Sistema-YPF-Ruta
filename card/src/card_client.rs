@@ -97,13 +97,4 @@ impl CardClient {
             }
         }
     }
-
-    fn ask_user_continue(&self) -> Result<bool> {
-        print!("Do you want to make another fuel request? (y/n): ");
-        stdout().flush()?;
-        let mut response = String::new();
-        stdin().read_line(&mut response)?;
-        let response = response.trim().to_lowercase();
-        Ok(response == "y")
-    }
 }
