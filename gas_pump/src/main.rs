@@ -1,5 +1,5 @@
+use crate::message::{Election, UpdatePumps};
 use crate::pump::Pump;
-
 use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
 use common::message::Start;
 use log::{debug, error, info};
@@ -9,6 +9,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+mod message;
 pub mod pump;
 
 fn parse_args() -> u32 {
@@ -58,7 +59,7 @@ async fn main() {
     }
 
     for (_port, pump_addr) in addr_pumps.clone().into_iter() {
-        let update = pump::UpdatePumps {
+        let update = UpdatePumps {
             addr_pumps: addr_pumps.clone(),
         };
         let _ = pump_addr.send(update).await;

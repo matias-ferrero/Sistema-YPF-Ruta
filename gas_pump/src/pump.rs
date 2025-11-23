@@ -1,9 +1,11 @@
-use actix::{Actor, Addr, AsyncContext, Context, Handler};
+use crate::message::{Coordinator, Election, FindLeader, GetLeaderInfo, SetLeader, UpdatePumps};
+use actix::{Actor, Addr, Context, Handler};
 use common::constants::PRICEPERLITER;
 use common::message::Expense;
 use common::message::{FuelRequest, MessagesPump};
 use common::message::{RefuelRequest, SetAddress, Start};
 
+use common::leader_election::LeaderElection;
 use common::message::FuelRequestData;
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
@@ -26,6 +28,8 @@ pub struct Pump {
     pub leader_assigned: Arc<Mutex<bool>>,
     pub service_station_address: Option<Addr<Pump>>,
     pub leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+    pub leader_port: Option<u32>,
+    pub election: Option<LeaderElection>,
     //TODO admin regional
 }
 impl Actor for Pump {
@@ -48,6 +52,8 @@ impl Pump {
             service_station_address: None,
             leader_addr,
             addr_pumps: HashMap::new(),
+            leader_port: None,
+            election: None,
         }
     }
 
@@ -291,15 +297,6 @@ impl Pump {
     }
 }
 
-// Message used to update a pump with the current map of pump addresses
-pub struct UpdatePumps {
-    pub addr_pumps: HashMap<u32, Addr<Pump>>,
-}
-
-impl actix::Message for UpdatePumps {
-    type Result = ();
-}
-
 impl Handler<UpdatePumps> for Pump {
     type Result = ();
 
@@ -316,6 +313,113 @@ impl Handler<UpdatePumps> for Pump {
         for (port, _addr) in self.addr_pumps.iter() {
             self.pumps.insert(format!("{}", port), true);
         }
+
+        self.election = Some(LeaderElection::new(&self.address, self.pumps.clone()));
+    }
+}
+
+impl Handler<Election> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, _msg: Election, _ctx: &mut Self::Context) -> Self::Result {
+        info!("Pump {} received Election message", self.address);
+        // Trigger a local election run if the election engine exists
+        if let Some(election) = &self.election {
+            election.trigger_election();
+        } else {
+            // create an election instance if missing
+            self.election = Some(LeaderElection::new(&self.address, self.pumps.clone()));
+            if let Some(election) = &self.election {
+                election.trigger_election();
+            }
+        }
+    }
+}
+
+impl Handler<SetLeader> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: SetLeader, _ctx: &mut Self::Context) -> Self::Result {
+        info!(
+            "Pump {} received SetLeader message: new leader port {}",
+            self.address, msg.leader_port
+        );
+
+        // parse my port
+        let my_port_opt = self
+            .address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok());
+        let is_me = my_port_opt.map_or(false, |p| p == msg.leader_port);
+
+        self.is_leader = is_me;
+        self.leader_port = Some(msg.leader_port);
+
+        // update leader_assigned flag
+        if let Ok(mut guard) = self.leader_assigned.lock() {
+            *guard = true;
+        }
+
+        // update leader_addr from addr_pumps map if available
+        let leader_addr_opt = self.addr_pumps.get(&msg.leader_port).cloned();
+        if let Ok(mut laddr) = self.leader_addr.lock() {
+            *laddr = leader_addr_opt;
+        }
+
+        if !self.is_leader {
+            // non-leader pumps should listen for card connections
+            // start_listener will spawn the listener if needed
+            self.listen_for_card_connection();
+        } else {
+            info!("Pump {} is now leader", self.address);
+        }
+    }
+}
+
+impl Handler<Coordinator> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, _msg: Coordinator, _ctx: &mut Self::Context) -> Self::Result {
+        info!("Pump {} received Coordinator message", self.address);
+        // Coordinator carries the port of the new leader; set local state accordingly
+        let sender_port = _msg.sender_port;
+        self.leader_port = Some(sender_port);
+        self.is_leader = match self
+            .address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+        {
+            Some(p) => p == sender_port,
+            None => false,
+        };
+
+        if let Ok(mut guard) = self.leader_assigned.lock() {
+            *guard = true;
+        }
+
+        let leader_addr_opt = self.addr_pumps.get(&sender_port).cloned();
+        if let Ok(mut laddr) = self.leader_addr.lock() {
+            *laddr = leader_addr_opt;
+        }
+    }
+}
+
+impl Handler<GetLeaderInfo> for Pump {
+    type Result = Option<u32>;
+
+    fn handle(&mut self, _msg: GetLeaderInfo, _ctx: &mut Self::Context) -> Self::Result {
+        self.leader_port
+    }
+}
+
+impl Handler<FindLeader> for Pump {
+    type Result = Option<u32>;
+
+    fn handle(&mut self, _msg: FindLeader, _ctx: &mut Self::Context) -> Self::Result {
+        // same as GetLeaderInfo for now
+        self.leader_port
     }
 }
 
@@ -336,23 +440,6 @@ impl Handler<Start> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
-        debug!("Pump actor started.");
-
-        {
-            let mut leader_assigned = self.leader_assigned.lock().unwrap();
-            if !*leader_assigned {
-                self.is_leader = true;
-                *leader_assigned = true;
-                let leader = ctx.address();
-                self.service_station_address = Some(leader.clone());
-
-                *self.leader_addr.lock().unwrap() = Some(leader.clone());
-                info!(
-                    "This pump became the leader. The listener will report the bound address shortly."
-                );
-            }
-        }
-
         self.run(ctx);
     }
 }
