@@ -18,13 +18,6 @@ TODO:
 ```bash
 cargo run --package gas_pump -- <id>
 ```
-
-# empresa
-
-```bash
-cargo run --package company
-```
-
 # Running with logs
 
 # info level logs
@@ -37,4 +30,22 @@ RUST_LOG=info cargo run --package gas_pump -- 1
 
 ```bash
 RUST_LOG=debug cargo run --package gas_pump -- 1
+```
+
+# EmpresaHandler
+
+```bash
+cargo run --package company
+```
+
+# AdminEmpresa
+
+```bash
+cargo run --package company_admin -- <company_id>
+```
+
+# AdminRegional
+
+```bash
+cargo run --package regional_admin -- <reg_admin_id>
 ```

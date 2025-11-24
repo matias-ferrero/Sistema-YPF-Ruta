@@ -2,6 +2,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::tcp_protocol::TCPProtocol;
 use log::{debug, error};
+use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::message::{CompanyPaymentProcessed, PumpExpense};
@@ -11,13 +12,28 @@ use crate::message::{CompanyPaymentProcessed, PumpExpense};
  *     - Listens for incoming TCP connections from gas pumps and companies.
  *     - Handles each connection.
  */
+
+#[allow(dead_code)]
 pub struct RegionalAdmin {
     address: String,
+    id: u32,
+    server_writer: OwnedWriteHalf,
+    server_reader: OwnedReadHalf,
 }
 
 impl RegionalAdmin {
-    pub fn new(address: String) -> Self {
-        Self { address }
+    pub fn new(
+        address: String,
+        id: u32,
+        server_writer: OwnedWriteHalf,
+        server_reader: OwnedReadHalf,
+    ) -> Self {
+        Self {
+            address,
+            id,
+            server_writer,
+            server_reader,
+        }
     }
 
     pub fn start_listener(&self, ctx: &mut Context<Self>) {
@@ -59,9 +75,9 @@ impl RegionalAdmin {
             .peer_addr()
             .map(|a| a.to_string())
             .unwrap_or_else(|_| "Unknown".to_string());
-        
+
         debug!("Handling TCP stream from gas pump: {}", peer_addr);
-        
+
         let (mut reader, _writer) = stream.into_split();
 
         loop {
@@ -75,8 +91,13 @@ impl RegionalAdmin {
 
             match msg_type {
                 MsgType::PumpExpense => {
-                    match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader).await {
-                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
+                    match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader)
+                        .await
+                    {
+                        Ok(RegionalAdminMessage::PumpExpense {
+                            pump_address,
+                            expense,
+                        }) => {
                             debug!("Received expense from pump {}: {:?}", peer_addr, expense);
                             let pump_expense = PumpExpense::new(pump_address, expense);
                             admin_addr.do_send(pump_expense);
@@ -88,10 +109,18 @@ impl RegionalAdmin {
                     }
                 }
                 MsgType::PaymentProcessed => {
-                    match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await {
-                        Ok(CompanyMessage::PaymentProcessed { pump_address, expense }) => {
-                            debug!("Received payment processed from company {}: {:?}", peer_addr, expense);
-                            let payment_processed = CompanyPaymentProcessed::new(pump_address, expense);
+                    match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await
+                    {
+                        Ok(CompanyMessage::PaymentProcessed {
+                            pump_address,
+                            expense,
+                        }) => {
+                            debug!(
+                                "Received payment processed from company {}: {:?}",
+                                peer_addr, expense
+                            );
+                            let payment_processed =
+                                CompanyPaymentProcessed::new(pump_address, expense);
                             admin_addr.do_send(payment_processed);
                         }
                         Err(e) => {
@@ -101,7 +130,10 @@ impl RegionalAdmin {
                     }
                 }
                 _ => {
-                    debug!("Unexpected message type received from {}: {:?}", peer_addr, msg_type);
+                    debug!(
+                        "Unexpected message type received from {}: {:?}",
+                        peer_addr, msg_type
+                    );
                     break;
                 }
             }
@@ -136,7 +168,7 @@ impl Handler<PumpExpense> for RegionalAdmin {
             msg.expense.total,
             msg.expense.date
         );
-        
+
         // TODO: Forward expense to company with the gas pump address
     }
 }
@@ -147,11 +179,9 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
     fn handle(&mut self, msg: CompanyPaymentProcessed, _ctx: &mut Self::Context) -> Self::Result {
         debug!(
             "Payment processed for expense: company_id={}, card_id={}, total={}",
-            msg.expense.company_id,
-            msg.expense.card_id,
-            msg.expense.total
+            msg.expense.company_id, msg.expense.card_id, msg.expense.total
         );
-        
+
         // TODO: send confirmation back to the gas pump
     }
 }

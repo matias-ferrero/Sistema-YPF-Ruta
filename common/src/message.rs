@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 
 /*
  * Msg types used in the TCP Protocol as operation codes.
+ * We could put #[repr(u8)] here for better serialization operation codes
  */
 #[derive(Serialize, Deserialize, Debug)]
 pub enum MsgType {
@@ -10,6 +11,11 @@ pub enum MsgType {
     FuelComplete,
     PumpExpense,
     PaymentProcessed,
+    AskTotalBalance = 10,
+    ChargeBalance = 11,
+    CheckLimit = 12,
+    EstablishCarBalance = 13,
+    CheckExpenses = 14,
 }
 
 impl MsgType {
@@ -20,6 +26,11 @@ impl MsgType {
             1 => Ok(MsgType::FuelComplete),
             2 => Ok(MsgType::PumpExpense),
             3 => Ok(MsgType::PaymentProcessed),
+            10 => Ok(MsgType::AskTotalBalance),
+            11 => Ok(MsgType::ChargeBalance),
+            12 => Ok(MsgType::CheckLimit),
+            13 => Ok(MsgType::EstablishCarBalance),
+            14 => Ok(MsgType::CheckExpenses),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -181,14 +192,33 @@ pub struct SetAddress {
 impl Message for SetAddress {
     type Result = ();
 }
-/*
-#[allow(dead_code)]
-#[derive(Debug)]
-pub struct RegisterPump<T> {
-    pub pump_address: Addr<T>,
+
+/*--------COMPANY ADMIN CLIENT / COMPANY HANDLER MESSAGES-------- */
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct AskTotalBalance;
+
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct ChargeBalance {
+    pub amount: u32,
 }
 
-// Message for Pump to connect with Regional Admin
-impl<T: 'static + Actor> Message for RegisterPump {
-    type Result = ();
-} */
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct CheckLimit {
+    pub card_id: String,
+}
+
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct EstablishCarBalance {
+    pub card_id: String,
+    pub amount: u32,
+}
+
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct CheckExpenses {
+    pub date: String,
+}

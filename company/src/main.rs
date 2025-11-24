@@ -1,9 +1,18 @@
-use common::constants::ADDRESS_COMPANY;
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
+use company::server::Server;
 
-mod company;
-use crate::company::CompanyHandler;
+#[actix_rt::main]
+async fn main() {
+    println!("[SERVER] Iniciando sistema...");
 
-fn main() {
-    let company_handler = CompanyHandler::new();
-    //company_handler.start_listener(ADDRESS_COMPANY);
+    let server = Server::new(format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT).as_str());
+
+    println!("[SERVER] Listener iniciado. Press Ctrl+C to stop.");
+
+    actix_rt::spawn(async move {
+        server.start_listener().await;
+    });
+
+    tokio::signal::ctrl_c().await.unwrap();
+    println!("\n[SERVER] Cerrando servidor!");
 }

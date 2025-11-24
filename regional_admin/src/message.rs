@@ -35,6 +35,9 @@ pub struct CompanyPaymentProcessed {
 
 impl CompanyPaymentProcessed {
     pub fn new(gas_pump_address: String, expense: Expense) -> Self {
-        Self { gas_pump_address, expense }
+        Self {
+            gas_pump_address,
+            expense,
+        }
     }
 }

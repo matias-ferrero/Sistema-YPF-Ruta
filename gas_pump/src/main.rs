@@ -1,5 +1,5 @@
 use crate::pump::Pump;
-use common::{message::Start};
+use common::message::Start;
 use log::{debug, error, info};
 use std::{
     env, process,
@@ -37,7 +37,9 @@ async fn main() {
     let shared_pumps = Arc::new(Mutex::new(Vec::new()));
     let leader_assigned = Arc::new(Mutex::new(false));
 
-    use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT, ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT};
+    use common::constants::{
+        ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
+    };
 
     let leader_handle: Arc<Mutex<Option<actix::Addr<Pump>>>> = Arc::new(Mutex::new(None));
 
