@@ -1,5 +1,5 @@
 use actix::{Actor, Context};
-use common::message::SendMessageToCompany;
+// use common::message::SendMessageToCompany;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
@@ -15,7 +15,7 @@ impl CompanyHandler {
         Self {}
     }
 
-    #[allow(dead_code)]
+    /* #[allow(dead_code)]
     pub fn start_listener(&self, address: &str) {
         let listener = TcpListener::bind(address).expect("Could not bind to address");
         println!("CompanyHandler listening on {}", address);
@@ -56,5 +56,5 @@ impl CompanyHandler {
                 }
             }
         }
-    }
+    } */
 }

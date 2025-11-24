@@ -25,7 +25,7 @@ pub struct Pump {
     pub leader_assigned: Arc<Mutex<bool>>,
     pub service_station_address: Option<Addr<Pump>>,
     pub leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
-    //TODO admin regional
+    pub regional_admin_addr: String
 }
 impl Actor for Pump {
     type Context = Context<Self>;
@@ -35,6 +35,7 @@ impl Pump {
         pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
         leader_assigned: Arc<Mutex<bool>>,
         leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+        regional_admin_addr: &str
     ) -> Self {
         Self {
             address: String::new(),
@@ -46,6 +47,7 @@ impl Pump {
             leader_assigned,
             service_station_address: None,
             leader_addr,
+            regional_admin_addr: regional_admin_addr.to_string(),
         }
     }
 
@@ -54,12 +56,14 @@ impl Pump {
         leader_assigned: Arc<Mutex<bool>>,
         leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
         bind_addr: String,
+        regional_admin_addr: String
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
                 pumps.clone(),
                 leader_assigned.clone(),
                 leader_handle.clone(),
+                &regional_admin_addr.clone(),
             );
 
             pump.address = bind_addr.clone();

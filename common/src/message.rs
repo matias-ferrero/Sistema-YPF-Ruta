@@ -1,4 +1,4 @@
-use actix::Message;
+use actix::{Message};
 use serde::{Deserialize, Serialize};
 
 /*-------------------CARD MESSAGES------------------------------- */
@@ -154,3 +154,14 @@ pub struct SetAddress {
 impl Message for SetAddress {
     type Result = ();
 }
+/* 
+#[allow(dead_code)]
+#[derive(Debug)]
+pub struct RegisterPump<T> {
+    pub pump_address: Addr<T>,
+}
+
+// Message for Pump to connect with Regional Admin
+impl<T: 'static + Actor> Message for RegisterPump {
+    type Result = ();
+} */
