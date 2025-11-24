@@ -1,3 +1,11 @@
 [workspace]
-resolver = "3"
-members = ["common", "card", "company", "gas_pump", "company_admin", "regional_admin"]
+resolver = "2"
+members = [
+    "common",
+    "card",
+    "company",
+    "gas_pump",
+    "company_admin",
+    "regional_admin",
+    "integration-tests",
+]
