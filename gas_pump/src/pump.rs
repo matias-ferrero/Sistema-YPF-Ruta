@@ -25,7 +25,7 @@ pub struct Pump {
     pub leader_assigned: Arc<Mutex<bool>>,
     pub service_station_address: Option<Addr<Pump>>,
     pub leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
-    pub regional_admin_addr: String
+    pub regional_admin_addr: String,
 }
 impl Actor for Pump {
     type Context = Context<Self>;
@@ -35,7 +35,7 @@ impl Pump {
         pumps: Arc<Mutex<Vec<Addr<Pump>>>>,
         leader_assigned: Arc<Mutex<bool>>,
         leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
-        regional_admin_addr: &str
+        regional_admin_addr: &str,
     ) -> Self {
         Self {
             address: String::new(),
@@ -56,7 +56,7 @@ impl Pump {
         leader_assigned: Arc<Mutex<bool>>,
         leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
         bind_addr: String,
-        regional_admin_addr: String
+        regional_admin_addr: String,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
@@ -167,7 +167,7 @@ impl Pump {
         let expense = common::message::Expense {
             company_id: request.company_id,
             card_id: request.card_id,
-            total: (request.liters as f64) * PRICEPERLITER,
+            total: (request.liters as u32) * PRICEPERLITER,
             date: "2025-11-21".to_string(), //TODO
         };
 

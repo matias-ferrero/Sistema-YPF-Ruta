@@ -1,117 +1,130 @@
-use actix::{Actor, Addr, Context, StreamHandler};
-use tokio::io::AsyncBufReadExt;
-use tokio::io::{BufReader, split};
-use tokio::net::TcpStream;
-use tokio_stream::wrappers::LinesStream;
+use actix::{Actor, Addr, AsyncContext, Context, Handler};
+use common::message::{MsgType, RegionalAdminMessage};
+use common::tcp_protocol::TCPProtocol;
+use log::{debug, error};
+use tokio::net::{TcpListener, TcpStream};
 
-use common::connection::{TcpMessage, TcpSender};
-use crate::pump::Pump;
+mod message;
+use message::PumpExpense;
 
-
-
-// =========================
-// RegionalAdmin Actor Definition
-// =========================
+/*
+ * RegionalAdmin Actor:
+ *     - Listens for incoming TCP connections from gas pumps.
+ *     - Handles each connection.
+ */
 pub struct RegionalAdmin {
     address: String,
-    connected_pumps: std::collections::HashMap<String, Recipient<TcpMessage>>,
 }
 
 impl RegionalAdmin {
-    pub fn new(stream: TcpStream, ctx: &mut Context<Self>)-> Self {
+    pub fn new(address: String) -> Self {
+        Self { address }
     }
 
-    pub fn start_listening(addr: &str) -> Addr<Self> {
-        let listen_addr = addr.to_string();
-        
-        // Iniciamos el actor de forma normal
-        RegionalAdmin.start(|ctx| {
-            // Este es el futuro que inicia el TcpListener
-            let listen_future = async move {
-                // En un caso real, deberías manejar este Result<TcpListener, io::Error>
-                let listener = TcpListener::bind(&listen_addr).await.unwrap();
-                println!("RegionalAdmin escuchando en: {}", listen_addr);
+    fn start_listener(&self, ctx: &mut Context<Self>) {
+        let listen_address = self.address.clone();
+        let admin_addr = ctx.address();
 
-                // Mapeamos el TcpListener a un stream de conexiones entrantes
-                tokio_stream::wrappers::TcpListenerStream::new(listener)
+        tokio::spawn(async move {
+            let listener = match TcpListener::bind(&listen_address).await {
+                Ok(l) => {
+                    debug!("RegionalAdmin listening on: {}", listen_address);
+                    l
+                }
+                Err(e) => {
+                    error!("Failed to bind TcpListener on {}: {}", listen_address, e);
+                    return;
+                }
             };
-            
-            // Usamos el futuro para inicializar un StreamHandler en el contexto del actor.
-            // Actix gestionará el bucle de aceptación por nosotros.
-            ctx.add_stream(fut::wrap_future(listen_future).map_ok(|stream, _, _| stream));
-            
-            // Retornamos la instancia de RegionalAdmin
-            Self {
-                connected_pumps: std::collections::HashMap::new(),
+
+            loop {
+                match listener.accept().await {
+                    Ok((stream, peer_address)) => {
+                        debug!("New connection accepted from gas pump: {}", peer_address);
+                        let admin_addr = admin_addr.clone();
+                        tokio::spawn(async move {
+                            Self::handle_tcp_stream(stream, admin_addr).await;
+                        });
+                    }
+                    Err(e) => {
+                        error!("Failed to accept TCP connection: {}", e);
+                        continue;
+                    }
+                }
             }
-        })
+        });
+    }
+
+    async fn handle_tcp_stream(stream: TcpStream, admin_addr: Addr<RegionalAdmin>) {
+        let peer_addr = stream
+            .peer_addr()
+            .map(|a| a.to_string())
+            .unwrap_or_else(|_| "Unknown".to_string());
+        
+        debug!("Handling TCP stream from gas pump: {}", peer_addr);
+        
+        let (mut reader, _writer) = stream.into_split();
+
+        loop {
+            let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
+                Ok(msg_type) => msg_type,
+                Err(e) => {
+                    debug!("Failed to receive message type from pump {}: {}", peer_addr, e);
+                    break;
+                }
+            };
+
+            match msg_type {
+                MsgType::PumpExpense => {
+                    match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader).await {
+                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
+                            debug!("Received expense from pump {}: {:?}", peer_addr, expense);
+                            let pump_expense = PumpExpense::new(pump_address, expense);
+                            admin_addr.do_send(pump_expense);
+                        }
+                        Err(e) => {
+                            error!("Failed to parse PumpExpense from {}: {}", peer_addr, e);
+                            break;
+                        }
+                    }
+                }
+                _ => {
+                    debug!("Unexpected message type received from pump {}: {:?}", peer_addr, msg_type);
+                    break;
+                }
+            }
+        }
+
+        debug!("TCP stream handler for pump {} terminated", peer_addr);
     }
 }
 
 impl Actor for RegionalAdmin {
     type Context = Context<Self>;
 
-    fn started(&mut self, _ctx: &mut Self::Context) {
-        // Nada específico que hacer al iniciar.
+    fn started(&mut self, ctx: &mut Self::Context) {
+        debug!("RegionalAdmin actor started");
+        self.start_listener(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
+        debug!("RegionalAdmin actor stopped");
     }
 }
 
-impl Handler<RegisterPump<Pump>> for RegionalAdmin {
+impl Handler<PumpExpense> for RegionalAdmin {
     type Result = ();
 
-}
-
-// ----------------------------------------------------
-// Handler para las CONEXIONES ENTRANTES (StreamHandler)
-// ----------------------------------------------------
-// Implementamos StreamHandler para TcpStream.
-// Este handler se activa CADA VEZ que el TcpListener acepta una nueva conexión.
-impl StreamHandler<Result<TcpStream, std::io::Error>> for RegionalAdmin {
-    // Método que se llama cuando una conexión (TcpStream) es aceptada
-    fn handle(&mut self, item: Result<TcpStream, std::io::Error>, ctx: &mut Context<Self>) {
-        match item {
-            Ok(stream) => {
-                let peer_addr = stream.peer_addr().map(|a| a.to_string()).unwrap_or_else(|_| "Unknown".to_string());
-                println!("Nueva conexión aceptada desde: {}", peer_addr);
-                
-                // **CRUCIAL:** Creamos un nuevo actor para manejar la conexión.
-                // Le pasamos el TcpStream y la dirección (Addr) del RegionalAdmin
-                // para que el PumpConnectionHandler pueda registrarse.
-                let admin_addr = ctx.address();
-                let _handler_addr = PumpConnectionHandler::create(|handler_ctx| {
-                    PumpConnectionHandler::new(stream, admin_addr, handler_ctx)
-                });
-                
-                // Podrías guardar la dirección del handler aquí si quieres,
-                // pero es mejor que el Handler se registre a sí mismo una vez
-                // que haya negociado la identidad con el Pump.
-            }
-            Err(e) => {
-                eprintln!("Error al aceptar conexión: {}", e);
-                // Podrías detener el actor o intentar reanudar el listening
-                ctx.stop();
-            }
-        }
-    }
-}
-
-// --------------------------------------------------
-// Handler para el REGISTRO de un Pump (Handler<RegisterPump>)
-// --------------------------------------------------
-// Este método se llama cuando un PumpConnectionHandler le envía un mensaje
-// para registrarse a sí mismo.
-impl actix::Handler<RegisterPump> for RegionalAdmin {
-    type Result = ();
-
-    fn handle(&mut self, msg: RegisterPump, _ctx: &mut Self::Context) -> Self::Result {
-        // En un escenario real, el RegisterPump debería incluir un ID único del Pump.
-        // Aquí simulamos que el ID es "Pump-X".
-        let pump_id = format!("Pump-{}", self.connected_pumps.len() + 1);
+    fn handle(&mut self, msg: PumpExpense, _ctx: &mut Self::Context) -> Self::Result {
+        debug!(
+            "Processing expense from pump {}: company_id={}, card_id={}, total={}, date={}",
+            msg.pump_address,
+            msg.expense.company_id,
+            msg.expense.card_id,
+            msg.expense.total,
+            msg.expense.date
+        );
         
-        println!("✅ Pump '{}' registrado exitosamente.", pump_id);
-        self.connected_pumps.insert(pump_id, msg.addr);
+        // TODO: Implement expense processing logic
     }
 }

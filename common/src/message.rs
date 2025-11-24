@@ -1,7 +1,6 @@
-use actix::{Message};
+use actix::Message;
 use serde::{Deserialize, Serialize};
 
-/*-------------------CARD MESSAGES------------------------------- */
 /*
  * Msg types used in the TCP Protocol as operation codes.
  */
@@ -9,6 +8,7 @@ use serde::{Deserialize, Serialize};
 pub enum MsgType {
     FuelRequest,
     FuelComplete,
+    PumpExpense,
 }
 
 impl MsgType {
@@ -17,6 +17,7 @@ impl MsgType {
         match value {
             0 => Ok(MsgType::FuelRequest),
             1 => Ok(MsgType::FuelComplete),
+            2 => Ok(MsgType::PumpExpense),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -52,6 +53,18 @@ pub enum GasPumpYPFMessage {
     FuelComplete {
         request: FuelRequestData,
         success: bool,
+    },
+}
+
+/*
+ * Messages used in the TCP protocol between GasPump and RegionalAdmin.
+ */
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug)]
+pub enum RegionalAdminMessage {
+    PumpExpense {
+        pump_address: String,
+        expense: Expense,
     },
 }
 
@@ -122,17 +135,17 @@ impl Message for RefuelRequest {
 }
 
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Expense {
     pub company_id: u32,
     pub card_id: u32,
-    pub total: f64,
+    pub total: u32,
     pub date: String,
 }
 
 #[allow(dead_code)]
 impl Expense {
-    pub fn new(company_id: u32, card_id: u32, total: f64, date: String) -> Self {
+    pub fn new(company_id: u32, card_id: u32, total: u32, date: String) -> Self {
         Self {
             company_id,
             card_id,
@@ -154,7 +167,7 @@ pub struct SetAddress {
 impl Message for SetAddress {
     type Result = ();
 }
-/* 
+/*
 #[allow(dead_code)]
 #[derive(Debug)]
 pub struct RegisterPump<T> {
