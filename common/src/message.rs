@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
  * Msg types used in the TCP Protocol as operation codes.
  * We could put #[repr(u8)] here for better serialization operation codes
  */
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum MsgType {
     FuelRequest,
     FuelComplete,

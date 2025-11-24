@@ -10,6 +10,7 @@ path = "src/lib.rs"
 actix = "0.13.5"
 actix-rt = "2.11.0"
 actix_async_handler = "0.1.0"
+bytes = "1.5"
 common = { path = "../common" }
 company = { path = "../company" }
 serde = { version = "1.0.219", features = ["derive"] }
