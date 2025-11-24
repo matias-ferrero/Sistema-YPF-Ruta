@@ -751,7 +751,7 @@ impl Handler<SetLeader> for Pump {
             election.receive_coordinator(msg.leader_port as usize);
             election.stop();
         }
-
+        let old_leader = self.leader_port;
         // Update state
         self.leader_port = Some(msg.leader_port);
         self.is_leader = self.address.ends_with(&msg.leader_port.to_string());
@@ -765,7 +765,7 @@ impl Handler<SetLeader> for Pump {
         }
         self.election = None; // TODO TAL VEZ SACAR
         //recovery
-        let old_leader = self.leader_port;
+        //let old_leader = self.leader_port;
         if old_leader.is_some() && old_leader != Some(msg.leader_port) {
             leader_info!("Leader changed - recovering pending expenses");
             self.recover_pending_expenses();
