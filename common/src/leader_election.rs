@@ -22,6 +22,7 @@ pub enum LeaderEvent {
 pub enum LeaderMessage {
     StartElection,
     Stop,
+    Reset,
     UpdateMembers {
         local_addr: String,
         pumps: HashMap<String, bool>,
@@ -142,17 +143,34 @@ impl LeaderElection {
                         election_in_progress = false;
                     }
                 }
+                LeaderMessage::Reset => {
+                    election_info!("[{}] Resetting election state", self.id);
+                    leader_elected = false;
+                    election_in_progress = false;
+                    got_ok = false;
+                    self.leader_id = None;
+                }
                 LeaderMessage::ReceivedOk { id_from } => {
                     election_info!("[{}] Received OK from {}", self.id, id_from);
                     got_ok = true;
                 }
                 LeaderMessage::ReceivedCoordinator { id_from } => {
+                    if let Some(current_leader) = self.leader_id {
+                        if current_leader == id_from {
+                            election_info!(
+                                "[{}] Duplicate coordinator for {} ignored",
+                                self.id,
+                                id_from
+                            );
+                            continue;
+                        }
+                    }
+
                     leader_info!("[{}] Received Coordinator from {}", self.id, id_from);
                     self.leader_id = Some(id_from);
                     leader_elected = true;
                     election_in_progress = false;
 
-                    // Stop any ongoing election
                     if let Some(sender) = &self.leader_notify {
                         let _ = sender.send(LeaderEvent::Coordinator(id_from)).await;
                     }
@@ -255,10 +273,20 @@ impl LeaderElection {
     }
 
     pub fn trigger_election(&self) {
-        let _ = self.mailbox.send(LeaderMessage::StartElection);
+        election_info!("[{}] TRIGGER_ELECTION called", self.id);
+
+        election_info!("[{}] Sending StartElection message to actor", self.id);
+
+        if let Err(e) = self.mailbox.send(LeaderMessage::StartElection) {
+            election_info!("[{}] Failed to send StartElection: {}", self.id, e);
+        } else {
+            election_info!("[{}] StartElection message sent to actor", self.id);
+        }
     }
 
     pub fn stop(&self) {
+        election_info!("[{}] STOP called", self.id);
+
         let _ = self.mailbox.send(LeaderMessage::Stop);
     }
 
@@ -269,8 +297,16 @@ impl LeaderElection {
     }
 
     pub fn receive_coordinator(&self, leader_id: usize) {
+        election_info!("[{}] RECEIVE_COORDINATOR: {}", self.id, leader_id);
+
         let _ = self
             .mailbox
             .send(LeaderMessage::ReceivedCoordinator { id_from: leader_id });
+    }
+
+    pub fn reset(&self) {
+        election_info!("[{}] RESET called - clearing leader state", self.id);
+
+        let _ = self.mailbox.send(LeaderMessage::Reset);
     }
 }

@@ -1,7 +1,7 @@
 use crate::message::{
     Coordinator, Election, FindLeader, GetLeaderInfo, SetLeader, TcpFuelRequest, UpdatePumps,
 };
-use actix::{Actor, Addr, Context, Handler, ResponseFuture};
+use actix::{Actor, ActorContext, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::leader_election::{LeaderElection, LeaderEvent};
 use common::message::Expense;
@@ -12,12 +12,12 @@ use common::message::{RefuelRequest, SetAddress, Start};
 use common::tcp_protocol::TCPProtocol;
 use common::{election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info};
 use log::error;
+use rand::Rng;
 use std::collections::{HashMap, VecDeque};
 use std::time::Instant;
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
-
 pub struct Pump {
     pub address: String,
     pub pumps: HashMap<String, bool>, // puerto, activo
@@ -349,6 +349,128 @@ impl Pump {
             }
         });
     }
+
+    fn should_crash(&self) -> bool {
+        let mut rng = rand::rng();
+        rng.random_bool(0.2) // 20% chance to crash
+    }
+
+    /// Simulates a crash by resetting leader state
+    fn simulate_crash(&mut self) {
+        self.is_leader = false;
+        self.leader_assigned = false;
+        self.leader_port = None;
+        self.leader_addr = None;
+
+        // Stop election system
+        if let Some(election) = &self.election {
+            election.stop();
+        }
+        self.election = None;
+
+        leader_info!("Pump {} simulated crash - resetting state", self.address);
+    }
+
+    fn should_ignore_election(&mut self, msg: &Election) -> bool {
+        // Special case: sender_port = 0 indicates leader failure detection
+        if msg.sender_port == 0 {
+            election_info!("Leader failure detected! Resetting leader state");
+            self.reset_leader_state();
+            return false;
+        }
+
+        // If we already have a leader assigned, ignore regular election messages
+        if self.leader_assigned {
+            election_debug!(
+                "Pump {} ignoring Election - leader already assigned",
+                self.address
+            );
+            return true;
+        }
+
+        false
+    }
+
+    /// Ensure election system is properly initialized
+    fn ensure_election_initialized(&mut self) -> bool {
+        if self.election.is_none() {
+            election_debug!(
+                "Pump {} initializing LeaderElection before processing Election",
+                self.address
+            );
+
+            if self.addr_pumps.is_empty() {
+                error!(
+                    "Pump {} received Election but has no pump information",
+                    self.address
+                );
+                return false;
+            }
+
+            self.initialize_election_channel();
+
+            if self.election.is_none() {
+                error!("Pump {} failed to initialize LeaderElection", self.address);
+                return false;
+            }
+        }
+        true
+    }
+
+    /// Check if election is too recent to prevent spam
+    fn is_election_too_recent(&mut self) -> bool {
+        let now = Instant::now();
+        if let Some(last) = self.last_election {
+            if now.duration_since(last).as_millis() < 500 {
+                election_debug!(
+                    "Ignoring rapid Election trigger ({} ms)",
+                    now.duration_since(last).as_millis()
+                );
+                return true;
+            }
+        }
+        self.last_election = Some(now);
+        false
+    }
+
+    /// Process election using Bully algorithm logic
+    fn process_bully_election(&self, sender_port: u32) {
+        election_info!("BULLY: Processing election from sender {}", sender_port);
+
+        if let Some(election) = &self.election {
+            let sender_id = sender_port as usize;
+            let my_id = self.get_my_id();
+
+            election_info!("BULLY: sender_id={}, my_id={}", sender_id, my_id);
+
+            if sender_id < my_id {
+                election_info!("BULLY: Taking over election (I have higher ID)");
+                election.trigger_election();
+            } else {
+                election_info!("BULLY: Acknowledging higher/equal ID");
+            }
+        } else {
+            error!("BULLY: No election object available!");
+        }
+    }
+
+    /// Reset leader state when leader failure is detected
+    fn reset_leader_state(&mut self) {
+        self.leader_assigned = false;
+        self.leader_addr = None;
+        self.leader_port = None;
+        self.is_leader = false;
+        self.election = None;
+    }
+
+    /// Get this pump's ID for comparison in Bully algorithm
+    fn get_my_id(&self) -> usize {
+        self.address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0) as usize
+    }
 }
 
 impl Handler<UpdatePumps> for Pump {
@@ -403,11 +525,32 @@ impl Handler<TcpFuelRequest> for Pump {
         let req = msg.request;
         let card_addr = msg.card_address.clone();
 
+        let addr_pumps = self.addr_pumps.clone();
+        let my_port = self
+            .address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0);
+
         let fut = async move {
             match Pump::process_fuel_request(req, card_addr, leader).await {
                 Ok(ack) => ack,
                 Err(e) => {
-                    error!("process_fuel_request error in actor handler: {}", e);
+                    error!("process_fuel_request error: {}", e);
+
+                    //TODO CHANGE TO MY ERROR
+                    if e.contains("Failed to send message to pump")
+                        || e.contains("Mailbox has closed")
+                        || e.contains("no leader available")
+                    {
+                        election_info!("Leader unavailable! Pump {} triggering election", my_port);
+                        for (_port, addr) in addr_pumps.iter() {
+                            let _ = addr.do_send(Election {
+                                sender_port: 0, // Special value indicating leader failure
+                            });
+                        }
+                    }
                     false
                 }
             }
@@ -421,84 +564,40 @@ impl Handler<Election> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
-        election_debug!(
-            "Pump {} received Election from {}",
+        let should_ignore = self.should_ignore_election(&msg);
+        election_info!(
+            "Pump {} received Election from {} (should_ignore={})",
             self.address,
-            msg.sender_port
+            msg.sender_port,
+            should_ignore
         );
 
-        // If we already have a leader assigned, ignore election messages
-        if self.leader_assigned {
-            election_debug!(
-                "Pump {} ignoring Election - leader already assigned",
-                self.address
-            );
+        if should_ignore {
+            election_info!(" Election ignored by pump {}", self.address);
             return;
         }
 
-        // If no LeaderElection instance, we need to initialize it
-        if self.election.is_none() {
-            election_debug!(
-                "Pump {} initializing LeaderElection before processing Election",
-                self.address
-            );
-
-            // We need to initialize our election system first
-            // For this, we need to know about other pumps, but we might not have UpdatePumps yet
-            // In this case, we'll create a minimal setup and let UpdatePumps fix it later
-            if self.addr_pumps.is_empty() {
-                error!(
-                    "Pump {} received Election but has no pump information",
-                    self.address
-                );
-                return;
-            }
-
-            self.initialize_election_channel();
-
-            if self.election.is_none() {
-                error!("Pump {} failed to initialize LeaderElection", self.address);
-                return;
-            }
+        if self.leader_assigned && msg.sender_port != 0 {
+            election_info!(" Ignoring election - leader already stable");
+            return;
         }
 
-        // Debounce frequent election triggers
-        let now = Instant::now();
-        if let Some(last) = self.last_election {
-            if now.duration_since(last).as_millis() < 500 {
-                election_debug!(
-                    "Ignoring rapid Election trigger ({} ms)",
-                    now.duration_since(last).as_millis()
-                );
-                return;
-            }
+        // Ensure election system is initialized
+        if !self.ensure_election_initialized() {
+            election_info!(" Failed to initialize election for pump {}", self.address);
+            return;
         }
-        self.last_election = Some(now);
 
-        // Process the election with CORRECT Bully algorithm logic
-        if let Some(election) = &self.election {
-            let sender_id = msg.sender_port as usize;
-            let my_id = self
-                .address
-                .rsplit(':')
-                .next()
-                .and_then(|p| p.parse::<u32>().ok())
-                .unwrap_or(0) as usize;
-
-            if sender_id < my_id {
-                // Sender has lower ID - we should take over the election
-                election_info!(
-                    "Received election from lower ID {}, starting my own election",
-                    sender_id
-                );
-                election.trigger_election();
-            } else {
-                election_info!(
-                    "Received election from higher/equal ID {}, acknowledging",
-                    sender_id
-                );
-            }
+        // Apply debouncing to prevent spam
+        if self.is_election_too_recent() {
+            election_info!("Election too recent for pump {}", self.address);
+            return;
         }
+
+        election_info!("Processing election message for pump {}", self.address);
+
+        // Process the election based on Bully algorithm
+        self.process_bully_election(msg.sender_port);
     }
 }
 
@@ -506,34 +605,40 @@ impl Handler<SetLeader> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: SetLeader, _ctx: &mut Self::Context) -> Self::Result {
-        // If we already know this leader, ignore duplicate messages
-        if self.leader_port == Some(msg.leader_port) {
-            leader_debug!("Duplicate SetLeader for leader {} ignored", msg.leader_port);
+        if self.leader_port == Some(msg.leader_port) && self.leader_assigned {
+            election_debug!("Duplicate SetLeader for {} ignored", msg.leader_port);
             return;
         }
 
-        leader_debug!("Pump {} is LEADER", msg.leader_port);
+        if let Some(current_port) = self.leader_port {
+            if current_port == msg.leader_port {
+                election_debug!("Same leader {} being set again, ignoring", msg.leader_port);
+                return;
+            }
+        }
 
-        // FIRST: Stop the election system
+        leader_info!(
+            "NEW LEADER ELECTED: {} (from pump {})",
+            msg.leader_port,
+            self.address
+        );
+
+        // Stop the election system FIRST to prevent more coordinator messages
         if let Some(election) = &self.election {
             election.receive_coordinator(msg.leader_port as usize);
             election.stop();
         }
 
-        // Update leader state
+        // Update state
         self.leader_port = Some(msg.leader_port);
         self.is_leader = self.address.ends_with(&msg.leader_port.to_string());
         self.leader_assigned = true;
         self.leader_addr = self.addr_pumps.get(&msg.leader_port).cloned();
 
         if self.is_leader {
-            leader_debug!("Pump {} is now the leader", self.address);
+            leader_info!("I AM THE LEADER: {}", self.address);
         } else {
-            leader_debug!(
-                "Pump {} recognizes leader as {}",
-                self.address,
-                msg.leader_port
-            );
+            leader_info!("Leader is: {}", msg.leader_port);
         }
     }
 }
@@ -624,6 +729,17 @@ impl Handler<Expense> for Pump {
     type Result = bool;
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
+        if self.is_leader && self.should_crash() {
+            leader_info!(" LEADER {} CRASHED while processing expense!", self.address);
+
+            // Reset leader state to simulate crash
+            self.simulate_crash();
+
+            // Stop processing and trigger election
+            _ctx.stop();
+            return false; //TODO SHOULD NOT END HERE, IT SHOULD FIND A NEW LEADER AND RECEIVE THE EXPENSE
+        }
+
         fuel_info!(
             "Station Leader with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
             self.address,
@@ -632,19 +748,9 @@ impl Handler<Expense> for Pump {
             msg.total,
             msg.date
         );
-        self.mailbox_expenses_lider.push_back(msg);
 
-        // TODO: send to admin regional and wait for their ack
-        // For now, immediately send responde to sender:
+        self.mailbox_expenses_lider.push_back(msg);
         let ack = self.mailbox_expenses_lider.len() % 2 == 0;
         ack
-    }
-}
-
-impl Drop for Pump {
-    fn drop(&mut self) {
-        if let Some(election) = &self.election {
-            election.stop();
-        }
     }
 }

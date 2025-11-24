@@ -36,3 +36,9 @@ RUST_LOG=info cargo run --package gas_pump -- 1
 ```bash
 RUST_LOG=debug cargo run --package gas_pump -- 1
 ```
+
+to get info for a especific pump
+
+```bash
+2>&1 | grep 9004
+```

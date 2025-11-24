@@ -1,4 +1,4 @@
-use crate::message::{Election, UpdatePumps};
+use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
 use common::message::Start;
