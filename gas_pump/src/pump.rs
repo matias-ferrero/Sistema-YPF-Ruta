@@ -374,7 +374,7 @@ impl Pump {
 
     fn should_crash(&self) -> bool {
         let mut rng = rand::rng();
-        rng.random_bool(0.3) // 20% chance to crash
+        rng.random_bool(0.3) // 30% chance to crash
     }
 
     /// Simulates a crash by resetting leader state
@@ -407,7 +407,7 @@ impl Pump {
                 "Pump {} ignoring Election - leader already assigned",
                 self.address
             );
-            return true;
+            true;
         }
 
         false
@@ -448,7 +448,7 @@ impl Pump {
                     "Ignoring rapid Election trigger ({} ms)",
                     now.duration_since(last).as_millis()
                 );
-                return true;
+                true;
             }
         }
         self.last_election = Some(now);
@@ -506,7 +506,7 @@ impl Pump {
     }
 
     fn recover_pending_expenses(&mut self) {
-        if self.buffered_expenses_pump.is_empty() {
+        if !self.buffered_expenses_pump.is_empty() {
             fuel_info!(" Recovering pending expense after leader change");
 
             // Clone the pending expense
@@ -601,7 +601,9 @@ impl Handler<UpdatePumps> for Pump {
             let max_port = self.addr_pumps.keys().max().copied().unwrap_or(0);
 
             // add some time
-            std::thread::sleep(std::time::Duration::from_millis(100));
+            tokio::spawn(async {
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            });
             if !self.leader_assigned && my_port == max_port {
                 election_info!("Pump {} triggering initial election", self.address);
                 election.trigger_election();
