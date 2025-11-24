@@ -12,15 +12,12 @@ use common::message::FuelRequestData;
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::{debug, error, info};
-use std::sync::mpsc;
-use std::thread;
+use std::collections::{HashMap, VecDeque};
+
 use std::time::Instant;
-use std::{
-    collections::{HashMap, VecDeque},
-    sync::{Arc, Mutex},
-};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
+use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct Pump {
     pub address: String,
@@ -40,14 +37,15 @@ pub struct Pump {
     pub self_addr: Option<Addr<Pump>>,
     //TODO admin regional
 }
+
 impl Actor for Pump {
     type Context = Context<Self>;
 }
 impl Pump {
     pub fn new(
         pumps: HashMap<String, bool>,
-        _leader_assigned: Arc<Mutex<bool>>,
-        _leader_addr: Arc<Mutex<Option<Addr<Pump>>>>,
+        _leader_assigned: bool,
+        _leader_addr: Option<Addr<Pump>>,
     ) -> Self {
         Self {
             address: String::new(),
@@ -69,8 +67,8 @@ impl Pump {
     }
 
     pub async fn spawn_with_setup(
-        leader_assigned: Arc<Mutex<bool>>,
-        leader_handle: Arc<Mutex<Option<Addr<Pump>>>>,
+        leader_assigned: bool,
+        leader_handle: Option<Addr<Pump>>,
         bind_addr: String,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
@@ -81,16 +79,11 @@ impl Pump {
             );
 
             pump.address = bind_addr.clone();
-            info!(
-                "Created pump instance with address {} (will start on Start)",
-                bind_addr
-            );
+            debug!("Created pump instance with address {}", bind_addr);
 
             pump
         });
 
-        // inform the actor about its own Addr so it can start listeners
-        // without requiring `ctx.address()` in multiple places
         actor_addr.do_send(crate::message::SetSelfAddr {
             addr: actor_addr.clone(),
         });
@@ -117,7 +110,7 @@ impl Pump {
     async fn run_tcp_listener(address: String, pump_addr: Addr<Pump>) {
         let listener = match TcpListener::bind(&address).await {
             Ok(l) => {
-                info!("pump successfully bound to {}", address);
+                debug!("pump successfully bound to {}", address);
                 l
             }
             Err(e) => {
@@ -249,7 +242,7 @@ impl Pump {
         peer_addr: &str,
     ) -> Result<Option<(FuelRequest, String)>, String> {
         let req_str = String::from_utf8_lossy(buffer);
-        info!("Raw message received from {}: {}", peer_addr, req_str);
+        debug!("Raw message received from {}: {}", peer_addr, req_str);
 
         match serde_json::from_str::<MessagesPump>(&req_str) {
             Ok(MessagesPump::RefuelRequest {
@@ -273,14 +266,6 @@ impl Pump {
             }
             Ok(_) => Ok(None),
             Err(e) => Err(format!("Failed to parse request: {}", e)),
-        }
-    }
-
-    pub fn run(&mut self, _ctx: &mut Context<Self>) {
-        // run is kept minimal; the listener is started from the `Start`
-        // handler (so we can obtain the pump Addr and avoid sharing a Mutex).
-        if !self.is_leader {
-            // listener will be started from Start handler
         }
     }
 
@@ -322,37 +307,33 @@ impl Pump {
             .await
             .map_err(|e| format!("tcp send error: {}", e))
     }
-}
 
-impl Handler<UpdatePumps> for Pump {
-    type Result = ();
+    pub fn initialize_election_channel(&mut self) {
+        debug!("Initializing election channel for pump {}", self.address);
 
-    fn handle(&mut self, msg: UpdatePumps, _ctx: &mut Self::Context) -> Self::Result {
-        info!(
-            "Pump {} received UpdatePumps with {} entries",
-            self.address,
-            msg.addr_pumps.len()
-        );
-
-        self.addr_pumps = msg.addr_pumps;
-
-        self.pumps.clear();
-        for (port, _addr) in self.addr_pumps.iter() {
-            self.pumps.insert(format!("{}", port), true);
+        // Only initialize if election doesn't exist
+        if self.election.is_some() {
+            return;
         }
 
-        // create notification channel so the election engine can notify us
-        let (tx, rx) = mpsc::channel::<LeaderEvent>();
-        self.election = Some(LeaderElection::new(
-            &self.address,
-            self.pumps.clone(),
-            Some(tx),
-        ));
+        // Use only tokio channels
+        let (tx, mut rx) = tokio_mpsc::channel::<LeaderEvent>(100);
 
-        // clone addrs for the background thread that will translate election events
+        // Initialize LeaderElection with the tokio sender
+        match LeaderElection::new(&self.address, self.pumps.clone(), Some(tx)) {
+            Ok(election) => {
+                self.election = Some(election);
+            }
+            Err(e) => {
+                error!("Failed to initialize LeaderElection: {}", e);
+                return;
+            }
+        }
+
+        // Clone addrs for the background task
         let addrs = self.addr_pumps.clone();
-        thread::spawn(move || {
-            while let Ok(evt) = rx.recv() {
+        tokio::spawn(async move {
+            while let Some(evt) = rx.recv().await {
                 match evt {
                     LeaderEvent::Coordinator(id) => {
                         for (_port, addr) in addrs.iter() {
@@ -371,6 +352,48 @@ impl Handler<UpdatePumps> for Pump {
                 }
             }
         });
+    }
+}
+
+impl Handler<UpdatePumps> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: UpdatePumps, _ctx: &mut Self::Context) -> Self::Result {
+        debug!(
+            "Pump {} received UpdatePumps with {} entries",
+            self.address,
+            msg.addr_pumps.len()
+        );
+
+        self.addr_pumps = msg.addr_pumps;
+
+        self.pumps.clear();
+        for (port, _addr) in self.addr_pumps.iter() {
+            self.pumps.insert(format!("{}", port), true);
+        }
+
+        self.initialize_election_channel();
+
+        if let Some(election) = &self.election {
+            election.update_members_sync(self.address.clone(), self.pumps.clone());
+
+            // Only trigger election from the LOWEST ID pump to avoid race conditions
+            let my_port = self
+                .address
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .unwrap_or(0);
+            let min_port = self.addr_pumps.keys().min().copied().unwrap_or(0);
+
+            if !self.leader_assigned && my_port == min_port {
+                info!(
+                    "Pump {} (lowest ID) triggering initial election",
+                    self.address
+                );
+                election.trigger_election();
+            }
+        }
     }
 }
 
@@ -401,9 +424,48 @@ impl Handler<TcpFuelRequest> for Pump {
 impl Handler<Election> for Pump {
     type Result = ();
 
-    fn handle(&mut self, _msg: Election, _ctx: &mut Self::Context) -> Self::Result {
-        info!("Pump {} received Election message", self.address);
-        // Debounce frequent election triggers: ignore if we triggered recently
+    fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
+        info!(
+            "Pump {} received Election message from {}",
+            self.address, msg.sender_port
+        );
+
+        // If we already have a leader assigned, ignore election messages
+        if self.leader_assigned {
+            debug!(
+                "Pump {} ignoring Election - leader already assigned",
+                self.address
+            );
+            return;
+        }
+
+        // If no LeaderElection instance, we need to initialize it
+        if self.election.is_none() {
+            debug!(
+                "Pump {} initializing LeaderElection before processing Election",
+                self.address
+            );
+
+            // We need to initialize our election system first
+            // For this, we need to know about other pumps, but we might not have UpdatePumps yet
+            // In this case, we'll create a minimal setup and let UpdatePumps fix it later
+            if self.addr_pumps.is_empty() {
+                error!(
+                    "Pump {} received Election but has no pump information",
+                    self.address
+                );
+                return;
+            }
+
+            self.initialize_election_channel();
+
+            if self.election.is_none() {
+                error!("Pump {} failed to initialize LeaderElection", self.address);
+                return;
+            }
+        }
+
+        // Debounce frequent election triggers
         let now = Instant::now();
         if let Some(last) = self.last_election {
             if now.duration_since(last).as_millis() < 500 {
@@ -416,18 +478,29 @@ impl Handler<Election> for Pump {
         }
         self.last_election = Some(now);
 
-        // Trigger a local election run if the election engine exists.
-        // The election instance is expected to be created in `UpdatePumps`.
+        // Process the election with CORRECT Bully algorithm logic
         if let Some(election) = &self.election {
-            election.trigger_election();
-        } else {
-            // If we don't have an election instance, log and ignore the trigger.
-            // This enforces the invariant that each pump creates its election
-            // in the UpdatePumps flow (so every pump owns its election).
-            error!(
-                "Pump {} received Election but has no LeaderElection instance",
-                self.address
-            );
+            let sender_id = msg.sender_port as usize;
+            let my_id = self
+                .address
+                .rsplit(':')
+                .next()
+                .and_then(|p| p.parse::<u32>().ok())
+                .unwrap_or(0) as usize;
+
+            if sender_id < my_id {
+                // Sender has lower ID - we should take over the election
+                info!(
+                    "Received election from lower ID {}, starting my own election",
+                    sender_id
+                );
+                election.trigger_election();
+            } else {
+                info!(
+                    "Received election from higher/equal ID {}, acknowledging",
+                    sender_id
+                );
+            }
         }
     }
 }
@@ -436,49 +509,36 @@ impl Handler<SetLeader> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: SetLeader, _ctx: &mut Self::Context) -> Self::Result {
+        // If we already know this leader, ignore duplicate messages
+        if self.leader_port == Some(msg.leader_port) {
+            debug!("Duplicate SetLeader for leader {} ignored", msg.leader_port);
+            return;
+        }
+
         info!(
             "Pump {} received SetLeader message: new leader port {}",
             self.address, msg.leader_port
         );
 
-        // If we already know this leader, ignore duplicate SetLeader messages
-        if self.leader_port == Some(msg.leader_port) {
-            debug!(
-                "Duplicate SetLeader for same leader {} ignored",
-                msg.leader_port
-            );
-            return;
+        // FIRST: Stop the election system
+        if let Some(election) = &self.election {
+            election.receive_coordinator(msg.leader_port as usize);
+            election.stop();
         }
 
-        // parse my port and set leader state
-        let my_port_opt = self
-            .address
-            .rsplit(':')
-            .next()
-            .and_then(|p| p.parse::<u32>().ok());
-        let is_me = my_port_opt.map_or(false, |p| p == msg.leader_port);
-
-        self.is_leader = is_me;
+        // Update leader state
         self.leader_port = Some(msg.leader_port);
-
-        // update leader_assigned flag and leader_addr (actor-local)
+        self.is_leader = self.address.ends_with(&msg.leader_port.to_string());
         self.leader_assigned = true;
-        let leader_addr_opt = self.addr_pumps.get(&msg.leader_port).cloned();
-        self.leader_addr = leader_addr_opt;
+        self.leader_addr = self.addr_pumps.get(&msg.leader_port).cloned();
 
-        if !self.is_leader {
-            // non-leader pumps should listen for card connections
-            // start_listener will spawn the listener if needed; use stored self Addr
-            if let Some(pump_addr) = self.self_addr.clone() {
-                self.listen_for_card_connection(pump_addr);
-            } else {
-                error!(
-                    "Pump {} cannot start listener: self_addr not set",
-                    self.address
-                );
-            }
+        if self.is_leader {
+            info!("Pump {} is now the leader", self.address);
         } else {
-            info!("Pump {} is now leader", self.address);
+            info!(
+                "Pump {} recognizes leader as {}",
+                self.address, msg.leader_port
+            );
         }
     }
 }
@@ -519,6 +579,7 @@ impl Handler<FindLeader> for Pump {
 
     fn handle(&mut self, _msg: FindLeader, _ctx: &mut Self::Context) -> Self::Result {
         // same as GetLeaderInfo for now
+        //TODO
         self.leader_port
     }
 }
@@ -539,8 +600,7 @@ impl Handler<SetAddress> for Pump {
 impl Handler<Start> for Pump {
     type Result = ();
 
-    fn handle(&mut self, _msg: Start, ctx: &mut Self::Context) {
-        // start listener here (actor stored its own Addr via SetSelfAddr)
+    fn handle(&mut self, _msg: Start, _ctx: &mut Self::Context) {
         if let Some(pump_addr) = self.self_addr.clone() {
             self.listen_for_card_connection(pump_addr);
         } else {
@@ -549,7 +609,6 @@ impl Handler<Start> for Pump {
                 self.address
             );
         }
-        self.run(ctx);
     }
 }
 
@@ -580,5 +639,13 @@ impl Handler<Expense> for Pump {
         // For now, immediately send responde to sender:
         let ack = self.mailbox_expenses_lider.len() % 2 == 0;
         ack
+    }
+}
+
+impl Drop for Pump {
+    fn drop(&mut self) {
+        if let Some(election) = &self.election {
+            election.stop();
+        }
     }
 }

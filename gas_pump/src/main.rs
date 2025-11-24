@@ -3,11 +3,8 @@ use crate::pump::Pump;
 use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
 use common::message::Start;
 use log::{debug, error, info};
-use std::{
-    collections::HashMap,
-    env, process,
-    sync::{Arc, Mutex},
-};
+use std::time::Duration;
+use std::{collections::HashMap, env, process};
 
 mod message;
 pub mod pump;
@@ -38,11 +35,11 @@ async fn main() {
     info!("Starting pumps with {} pumps", amount);
 
     let mut addr_pumps: HashMap<u32, actix::Addr<Pump>> = HashMap::new();
-    let leader_assigned = Arc::new(Mutex::new(false));
+    let leader_assigned = false;
 
     let mut pump_ports: HashMap<u32, bool> = HashMap::new();
 
-    let leader_handle: Arc<Mutex<Option<actix::Addr<Pump>>>> = Arc::new(Mutex::new(None));
+    let leader_handle: Option<actix::Addr<Pump>> = None;
 
     for i in 0..amount {
         let port = PUMP_BASE_PORT + i;
@@ -58,6 +55,7 @@ async fn main() {
         addr_pumps.insert(port, pump.clone());
     }
 
+    tokio::time::sleep(Duration::from_millis(100)).await;
     for (_port, pump_addr) in addr_pumps.clone().into_iter() {
         let update = UpdatePumps {
             addr_pumps: addr_pumps.clone(),

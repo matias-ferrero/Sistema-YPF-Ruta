@@ -1,143 +1,209 @@
+use log::debug; // Import the debug macro
 use std::collections::HashMap;
-use std::convert::TryInto;
-use std::mem::size_of;
 use std::net::UdpSocket;
-use std::sync::mpsc::Sender;
-use std::sync::{Arc, Condvar, Mutex};
-
-use std::thread;
-use std::time::Duration;
+use tokio::sync::mpsc::{self as async_mpsc, Sender, UnboundedReceiver, UnboundedSender}; // Add Sender here
+use tokio::task;
+use tokio::time::{Duration, sleep};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 fn id_to_ctrladdr(id: usize) -> String {
-    // id here is interpreted as a raw port number (e.g. 9000)
     format!("127.0.0.1:{}", id as u16)
+}
+
+#[derive(Debug, Clone)]
+pub enum LeaderEvent {
+    Election(usize),    // Election started by given id
+    Coordinator(usize), // Coordinator elected with given id
+}
+
+#[derive(Debug)]
+pub enum LeaderMessage {
+    StartElection,
+    Stop,
+    UpdateMembers {
+        local_addr: String,
+        pumps: HashMap<String, bool>,
+    },
+    ReceivedElection {
+        id_from: usize,
+    },
+    ReceivedCoordinator {
+        id_from: usize,
+    },
+    ReceivedOk {
+        id_from: usize,
+    },
 }
 
 pub struct LeaderElection {
     id: usize,
     socket: UdpSocket,
-    leader_id: Arc<(Mutex<Option<usize>>, Condvar)>,
-    got_ok: Arc<(Mutex<bool>, Condvar)>,
-    stop: Arc<(Mutex<bool>, Condvar)>,
+    leader_id: Option<usize>,
     peers: Vec<u32>,
-    pumps: HashMap<String, bool>, // puerto, activo
-    leader_notify: Option<Sender<LeaderEvent>>,
-}
-
-/// Events emitted by the election engine to the owner component
-#[derive(Debug, Clone)]
-pub enum LeaderEvent {
-    Election(usize),    // election started by given id
-    Coordinator(usize), // coordinator elected with given id
+    pumps: HashMap<String, bool>,
+    /// An optional channel sender used to notify about leader election events.
+    /// If present, it allows sending `LeaderEvent` messages to inform about changes
+    /// in the leader's state or other related events.
+    leader_notify: Option<Sender<LeaderEvent>>, // Changed from std::sync::mpsc::Sender to tokio::sync::mpsc::Sender
+    /// An unbounded sender used for sending `LeaderMessage` instances to a mailbox.
+    /// This is part of the leader election mechanism, allowing communication
+    /// between components involved in the election process.
+    mailbox: UnboundedSender<LeaderMessage>,
 }
 
 impl LeaderElection {
     pub fn new(
         local_addr: &str,
         pumps: HashMap<String, bool>,
-        leader_notify: Option<Sender<LeaderEvent>>,
-    ) -> LeaderElection {
-        // Build sorted list of port numbers from the pumps map keys
+        leader_notify: Option<Sender<LeaderEvent>>, // Changed parameter type
+    ) -> Result<LeaderElection, String> {
         let mut ports: Vec<u32> = pumps.keys().filter_map(|k| k.parse::<u32>().ok()).collect();
         ports.sort_unstable();
 
-        // Parse local port from provided address string
         let local_port = local_addr
             .rsplit(':')
             .next()
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0);
 
-        // Use the TCP port itself as the election id (so higher TCP port -> higher id)
         let id = local_port as usize;
 
-        let mut ret = LeaderElection {
+        let socket = UdpSocket::bind(id_to_ctrladdr(id))
+            .map_err(|e| format!("Failed to bind UdpSocket: {}", e))?;
+
+        let (mailbox_tx, mailbox_rx) = async_mpsc::unbounded_channel();
+
+        let actor = LeaderElection {
             id,
-            socket: UdpSocket::bind(id_to_ctrladdr(id)).unwrap(),
-            leader_id: Arc::new((Mutex::new(Some(id)), Condvar::new())),
-            got_ok: Arc::new((Mutex::new(false), Condvar::new())),
-            stop: Arc::new((Mutex::new(false), Condvar::new())),
+            socket,
+            leader_id: Some(id),
             peers: ports,
             pumps,
             leader_notify,
+            mailbox: mailbox_tx.clone(),
         };
 
-        let mut clone = ret.clone();
-        thread::spawn(move || clone.receiver());
+        // Clone the actor for the task
+        let actor_clone = LeaderElection {
+            id: actor.id,
+            socket: actor.socket.try_clone().unwrap(),
+            leader_id: actor.leader_id,
+            peers: actor.peers.clone(),
+            pumps: actor.pumps.clone(),
+            leader_notify: actor.leader_notify.clone(),
+            mailbox: actor.mailbox.clone(),
+        };
 
-        ret.find_new();
-        ret
+        // Spawn the actor task
+        task::spawn(Self::run_actor(actor_clone, mailbox_rx));
+
+        Ok(actor)
     }
 
-    pub fn am_i_leader(&self) -> bool {
-        self.get_leader_id() == self.id
-    }
+    async fn run_actor(mut self, mut mailbox: UnboundedReceiver<LeaderMessage>) {
+        let mut got_ok = false;
+        let mut election_in_progress = false;
+        let mut leader_elected = false;
 
-    pub fn get_leader_id(&self) -> usize {
-        self.leader_id
-            .1
-            .wait_while(self.leader_id.0.lock().unwrap(), |leader_id| {
-                leader_id.is_none()
-            })
-            .unwrap()
-            .unwrap()
-    }
+        while let Some(message) = mailbox.recv().await {
+            match message {
+                LeaderMessage::StartElection => {
+                    if leader_elected {
+                        debug!("[{}] Election ignored - leader already elected", self.id);
+                        continue;
+                    }
+                    if election_in_progress {
+                        debug!("[{}] Election already in progress", self.id);
+                        continue;
+                    }
 
-    fn find_new(&mut self) {
-        if *self.stop.0.lock().unwrap() {
-            return;
+                    debug!("[{}] Starting election", self.id);
+                    election_in_progress = true;
+                    got_ok = false;
+                    self.leader_id = None;
+
+                    // Send election message to higher ID nodes only
+                    let has_higher_peers = self.send_election().await;
+
+                    if !has_higher_peers {
+                        // No higher ID peers, become leader immediately
+                        self.make_me_leader().await;
+                        leader_elected = true;
+                        election_in_progress = false;
+                    } else {
+                        // Wait for responses from higher ID peers
+                        sleep(TIMEOUT).await;
+                        if !got_ok {
+                            self.make_me_leader().await;
+                            leader_elected = true;
+                        }
+                        election_in_progress = false;
+                    }
+                }
+                LeaderMessage::ReceivedOk { id_from } => {
+                    debug!("[{}] Received OK from {}", self.id, id_from);
+                    got_ok = true;
+                }
+                LeaderMessage::ReceivedCoordinator { id_from } => {
+                    debug!("[{}] Received Coordinator from {}", self.id, id_from);
+                    self.leader_id = Some(id_from);
+                    leader_elected = true;
+                    election_in_progress = false;
+
+                    // Stop any ongoing election
+                    if let Some(sender) = &self.leader_notify {
+                        let _ = sender.send(LeaderEvent::Coordinator(id_from)).await;
+                    }
+                }
+                LeaderMessage::ReceivedElection { id_from } => {
+                    if leader_elected {
+                        debug!("[{}] Ignoring election - leader already elected", self.id);
+                        continue;
+                    }
+                    debug!("[{}] Received Election from {}", self.id, id_from);
+                    if id_from < self.id {
+                        self.send_ok(id_from).await;
+                        if !election_in_progress {
+                            let _ = self.mailbox.send(LeaderMessage::StartElection);
+                        }
+                    }
+                }
+                LeaderMessage::Stop => {
+                    debug!("[{}] Election stopped", self.id);
+                    election_in_progress = false;
+                    break; // Exit the actor loop
+                }
+                LeaderMessage::UpdateMembers { local_addr, pumps } => {
+                    self.update_members(local_addr, pumps).await;
+                }
+            }
         }
-        if self.leader_id.0.lock().unwrap().is_none() {
-            // ya esta buscando lider
-            return;
-        }
-        println!("[{}] buscando lider", self.id);
-        *self.got_ok.0.lock().unwrap() = false;
-        *self.leader_id.0.lock().unwrap() = None;
-        self.send_election();
-        let got_ok =
-            self.got_ok
-                .1
-                .wait_timeout_while(self.got_ok.0.lock().unwrap(), TIMEOUT, |got_it| !*got_it);
-        if !*got_ok.unwrap().0 {
-            self.make_me_leader()
-        } else {
-            self.leader_id
-                .1
-                .wait_while(self.leader_id.0.lock().unwrap(), |leader_id| {
-                    leader_id.is_none()
-                });
-        }
     }
 
-    fn id_to_msg(&self, header: u8) -> Vec<u8> {
-        let mut msg = vec![header];
-        msg.extend_from_slice(&self.id.to_le_bytes());
-        msg
-    }
-
-    fn send_election(&self) {
-        // P envía el mensaje ELECTION a todos los procesos que tengan número mayor
+    async fn send_election(&self) -> bool {
         let msg = self.id_to_msg(b'E');
-        // notify owner that an election was started by this id
+        let mut has_higher_peers = false;
+
         if let Some(sender) = &self.leader_notify {
-            let _ = sender.send(LeaderEvent::Election(self.id));
+            let _ = sender.send(LeaderEvent::Election(self.id)).await;
         }
+
         for &peer_port in &self.peers {
             let peer_id = peer_port as usize;
             if peer_id > self.id {
+                has_higher_peers = true;
                 self.socket
                     .send_to(&msg, id_to_ctrladdr(peer_id))
                     .unwrap_or_default();
             }
         }
+
+        has_higher_peers
     }
 
-    fn make_me_leader(&self) {
-        // El nuevo coordinador se anuncia con un mensaje COORDINATOR
-        println!("[{}] me anuncio como lider", self.id);
+    async fn make_me_leader(&mut self) {
+        debug!("[{}] Announcing myself as leader", self.id);
         let msg = self.id_to_msg(b'C');
         for &peer_port in &self.peers {
             let peer_id = peer_port as usize;
@@ -147,72 +213,20 @@ impl LeaderElection {
                     .unwrap_or_default();
             }
         }
-        *self.leader_id.0.lock().unwrap() = Some(self.id);
-        self.leader_id.1.notify_all();
+        self.leader_id = Some(self.id);
         if let Some(sender) = &self.leader_notify {
-            let _ = sender.send(LeaderEvent::Coordinator(self.id));
+            let _ = sender.send(LeaderEvent::Coordinator(self.id)).await; // Changed to async send
         }
     }
 
-    fn receiver(&mut self) {
-        while !*self.stop.0.lock().unwrap() {
-            let mut buf = [0; size_of::<usize>() + 1];
-            let (_size, _from) = self.socket.recv_from(&mut buf).unwrap();
-            let id_from = usize::from_le_bytes(buf[1..].try_into().unwrap());
-            if *self.stop.0.lock().unwrap() {
-                break;
-            }
-            match &buf[0] {
-                b'O' => {
-                    println!("[{}] recibí OK de {}", self.id, id_from);
-                    *self.got_ok.0.lock().unwrap() = true;
-                    self.got_ok.1.notify_all();
-                }
-                b'E' => {
-                    println!("[{}] recibí Election de {}", self.id, id_from);
-                    if id_from < self.id {
-                        self.socket
-                            .send_to(&self.id_to_msg(b'O'), id_to_ctrladdr(id_from))
-                            .unwrap();
-                        let mut me = self.clone();
-                        thread::spawn(move || me.find_new());
-                    }
-                }
-                b'C' => {
-                    println!("[{}] recibí nuevo coordinador {}", self.id, id_from);
-                    *self.leader_id.0.lock().unwrap() = Some(id_from);
-                    self.leader_id.1.notify_all();
-                    if let Some(sender) = &self.leader_notify {
-                        let _ = sender.send(LeaderEvent::Coordinator(id_from));
-                    }
-                }
-                _ => {
-                    println!("[{}] ??? {}", self.id, id_from);
-                }
-            }
-        }
-        *self.stop.0.lock().unwrap() = false;
-        self.stop.1.notify_all();
+    async fn send_ok(&self, id_from: usize) {
+        let msg = self.id_to_msg(b'O');
+        self.socket
+            .send_to(&msg, id_to_ctrladdr(id_from))
+            .unwrap_or_default();
     }
 
-    fn stop(&mut self) {
-        *self.stop.0.lock().unwrap() = true;
-        self.stop
-            .1
-            .wait_while(self.stop.0.lock().unwrap(), |should_stop| *should_stop);
-    }
-
-    /// Trigger a new election asynchronously (spawn a thread that runs find_new()).
-    pub fn trigger_election(&self) {
-        let mut me = self.clone();
-        thread::spawn(move || me.find_new());
-    }
-
-    /// Update the membership map (pumps) and, if the compact election id
-    /// changes, rebind the control socket accordingly. After updating, the
-    /// method triggers a new election.
-    pub fn update_members(&mut self, local_addr: &str, pumps: HashMap<String, bool>) {
-        // compute new ordered ports and new id
+    async fn update_members(&mut self, local_addr: String, pumps: HashMap<String, bool>) {
         let mut ports: Vec<u32> = pumps.keys().filter_map(|k| k.parse::<u32>().ok()).collect();
         ports.sort_unstable();
         let local_port_opt = local_addr
@@ -226,28 +240,36 @@ impl LeaderElection {
         };
 
         if new_id != self.id {
-            // rebind socket to new control port (use raw port)
             self.socket = UdpSocket::bind(id_to_ctrladdr(new_id)).unwrap();
             self.id = new_id;
         }
         self.peers = ports;
         self.pumps = pumps;
-
-        // trigger an election after membership change
-        let mut me = self.clone();
-        thread::spawn(move || me.find_new());
     }
 
-    fn clone(&self) -> LeaderElection {
-        LeaderElection {
-            id: self.id,
-            socket: self.socket.try_clone().unwrap(),
-            leader_id: self.leader_id.clone(),
-            got_ok: self.got_ok.clone(),
-            stop: self.stop.clone(),
-            peers: self.peers.clone(),
-            pumps: self.pumps.clone(),
-            leader_notify: self.leader_notify.clone(),
-        }
+    fn id_to_msg(&self, header: u8) -> Vec<u8> {
+        let mut msg = vec![header];
+        msg.extend_from_slice(&self.id.to_le_bytes());
+        msg
+    }
+
+    pub fn trigger_election(&self) {
+        let _ = self.mailbox.send(LeaderMessage::StartElection);
+    }
+
+    pub fn stop(&self) {
+        let _ = self.mailbox.send(LeaderMessage::Stop);
+    }
+
+    pub fn update_members_sync(&self, local_addr: String, pumps: HashMap<String, bool>) {
+        let _ = self
+            .mailbox
+            .send(LeaderMessage::UpdateMembers { local_addr, pumps });
+    }
+
+    pub fn receive_coordinator(&self, leader_id: usize) {
+        let _ = self
+            .mailbox
+            .send(LeaderMessage::ReceivedCoordinator { id_from: leader_id });
     }
 }
