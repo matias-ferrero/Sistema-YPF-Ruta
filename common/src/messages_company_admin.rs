@@ -9,26 +9,26 @@ pub struct PedirSaldoTotal;
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CargarSaldo {
-    pub monto: u32,
+    pub amount: u32,
 }
 
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct ChequearLimite {
-    pub tarjeta_id: String,
+    pub card_id: String,
 }
 
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct EstablecerSaldoVehiculo {
-    pub tarjeta_id: String,
-    pub monto: u32,
+    pub card_id: String,
+    pub amount: u32,
 }
 
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct VisualizarGastos {
-    pub fecha: String,
+    pub date: String,
 }
 
 #[repr(u8)]

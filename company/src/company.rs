@@ -1,4 +1,6 @@
-use actix::{Actor, ActorFutureExt, Addr, AsyncContext, Context, Handler, WrapFuture};
+use actix::{
+    Actor, ActorContext, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture,
+};
 use std::collections::HashMap;
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -13,7 +15,7 @@ use common::tcp_protocol::TCPProtocol;
 pub struct Gasto {
     pub descripcion: String,
     pub card_id: u32,
-    pub monto: f64,
+    pub monto: u32,
     pub timestamp: String, // O usar chrono::DateTime
 }
 
@@ -23,7 +25,7 @@ pub struct Gasto {
 // (Este será el valor del HashMap)
 #[derive(Debug)]
 pub struct Card {
-    pub saldo_actual: f64,            // El saldo disponible de la tarjeta
+    pub saldo_actual: u32,            // El saldo disponible de la tarjeta
     pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
 }
 
@@ -33,7 +35,7 @@ pub struct CompanyHandler {
     reader: Option<OwnedReadHalf>,
     writer: Option<OwnedWriteHalf>,
     registry: Addr<RegistryActor>,
-    balance: f64,
+    balance: u32,
     cards: HashMap<u32, Card>,
 }
 
@@ -58,7 +60,7 @@ impl CompanyHandler {
             reader: Some(reader),
             writer: Some(writer),
             registry,
-            balance: 0.0,
+            balance: 0,
             cards: HashMap::new(),
         }
     }
@@ -71,8 +73,9 @@ impl CompanyHandler {
             loop {
                 let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
                     Ok(t) => t,
-                    Err(e) => {
-                        println!("read error: {}", e);
+                    Err(_) => {
+                        //println!("read error: {}", e);
+                        addr.do_send(Disconnect);
                         break;
                     }
                 };
@@ -92,29 +95,27 @@ impl CompanyHandler {
                     }
 
                     MsgType::CargarSaldo => {
-                        let monto = payload["monto"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(CargarSaldo { monto });
+                        let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(CargarSaldo { amount });
                     }
 
                     MsgType::ChequearLimite => {
-                        let tarjeta_id = payload["tarjeta_id"].as_str().unwrap_or("").to_string();
-                        addr.do_send(ChequearLimite { tarjeta_id });
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        addr.do_send(ChequearLimite { card_id });
                     }
 
                     MsgType::EstablecerSaldoVehiculo => {
-                        let tarjeta_id = payload["tarjeta_id"].as_str().unwrap_or("").to_string();
-                        let monto = payload["monto"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(EstablecerSaldoVehiculo { tarjeta_id, monto });
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(EstablecerSaldoVehiculo { card_id, amount });
                     }
 
                     MsgType::VisualizarGastos => {
-                        let fecha = payload["fecha"].as_str().unwrap_or("").to_string();
-                        addr.do_send(VisualizarGastos { fecha });
+                        let date = payload["date"].as_str().unwrap_or("").to_string();
+                        addr.do_send(VisualizarGastos { date });
                     }
                 }
             }
-
-            println!("[CompanyHandler] conexión cerrada");
         });
     }
 
@@ -149,20 +150,17 @@ impl CompanyHandler {
         }
     }
 
-    pub fn add_balance(&mut self, amount: f64) -> Result<f64, String> {
-        if amount.is_nan() || amount < 0.0 {
-            return Err(format!(
-                "Monto de recarga inválido o no positivo: {}",
-                amount
-            ));
-        }
-
+    pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
+        println!(
+            "[CompanyHandler {}] Agregando saldo: {}. Saldo previo: {}",
+            self.company_id, amount, self.balance
+        );
         self.balance += amount;
 
         Ok(self.balance)
     }
 
-    pub fn get_card_limit(&self, card_id: u32) -> Result<f64, String> {
+    pub fn get_card_limit(&self, card_id: u32) -> Result<u32, String> {
         match self.cards.get(&card_id) {
             Some(card) => Ok(card.saldo_actual),
 
@@ -173,14 +171,7 @@ impl CompanyHandler {
         }
     }
 
-    pub fn set_card_limit(&mut self, card_id: u32, mut new_limit: f64) -> Result<f64, String> {
-        if new_limit.is_nan() || new_limit < 0.0 {
-            return Err(format!(
-                "El nuevo saldo ({}) no es válido o es negativo.",
-                new_limit
-            ));
-        }
-
+    pub fn set_card_limit(&mut self, card_id: u32, mut new_limit: u32) -> Result<u32, String> {
         match self.cards.get_mut(&card_id) {
             Some(card) => {
                 if new_limit > self.balance {
@@ -221,11 +212,8 @@ impl CompanyHandler {
     pub fn process_transaction(&mut self, new_gasto: Gasto) -> Result<(), String> {
         let amount = new_gasto.monto;
 
-        if amount.is_nan() || amount <= 0.0 || amount > self.balance {
-            return Err(format!(
-                "Monto de la transacción inválido o no positivo: {}",
-                amount
-            ));
+        if amount == 0 || amount > self.balance {
+            return Err(format!("Monto de la transacción inválido: {}", amount));
         }
 
         let card = match self.cards.get_mut(&new_gasto.card_id) {
@@ -257,17 +245,33 @@ impl Actor for CompanyHandler {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        println!("[COMPANY {}] Actor started.", self.company_id);
+        println!("[CompanyHandler {}] Actor started.", self.company_id);
         self.spawn_read_loop(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         println!(
-            "[COMPANY {}] Actor detenido. Balance final: {}. Tarjetas: {}.",
+            "[CompanyHandler {}] Actor detenido. Balance final: {}. Tarjetas: {}.",
             self.company_id,
             self.balance,
             self.cards.len()
         );
+    }
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct Disconnect;
+
+impl Handler<Disconnect> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
+        println!(
+            "[CompanyHandler {}] Cliente desconectado! Cerrando actor...",
+            self.company_id
+        );
+        ctx.stop();
     }
 }
 
@@ -287,12 +291,20 @@ impl Handler<CargarSaldo> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, msg: CargarSaldo, ctx: &mut Self::Context) {
-        self.balance += msg.monto as f64;
-
+        let amount = msg.amount;
+        let new_balance = match self.add_balance(amount) {
+            Ok(new) => new,
+            Err(e) => {
+                eprintln!(
+                    "[CompanyHandler {}] Error en add_balance: {}",
+                    self.company_id, e
+                );
+                self.balance
+            }
+        };
         let payload = serde_json::json!({
-            "nuevo_saldo": self.balance
+            "nuevo_saldo": new_balance
         });
-
         self.send_msg(ctx, MsgType::CargarSaldo, &payload);
     }
 }
@@ -301,15 +313,16 @@ impl Handler<ChequearLimite> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, msg: ChequearLimite, ctx: &mut Self::Context) {
-        let id = msg.tarjeta_id.parse::<u32>().unwrap_or(0);
+        let id = msg.card_id.parse::<u32>().unwrap_or(0);
+        let res = self.get_card_limit(id);
 
-        let payload = match self.cards.get(&id) {
-            Some(card) => serde_json::json!({
-                "tarjeta_id": id,
-                "limite": card.saldo_actual
+        let payload = match res {
+            Ok(limit) => serde_json::json!({
+                "card_id": id,
+                "limite": limit
             }),
-            None => serde_json::json!({
-                "error": format!("Tarjeta {} no encontrada", id)
+            Err(err_msg) => serde_json::json!({
+                "error": err_msg
             }),
         };
 
@@ -321,18 +334,17 @@ impl Handler<EstablecerSaldoVehiculo> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, msg: EstablecerSaldoVehiculo, ctx: &mut Self::Context) {
-        let id = msg.tarjeta_id.parse::<u32>().unwrap_or(0);
+        let id = msg.card_id.parse::<u32>().unwrap_or(0);
+        let res = self.set_card_limit(id, msg.amount);
 
-        let payload = if let Some(card) = self.cards.get_mut(&id) {
-            card.saldo_actual = msg.monto as f64;
-            serde_json::json!({
+        let payload = match res {
+            Ok(new_limit) => serde_json::json!({
                 "tarjeta_id": id,
-                "nuevo_saldo": card.saldo_actual
-            })
-        } else {
-            serde_json::json!({
-                "error": format!("Tarjeta {} no encontrada", id)
-            })
+                "nuevo_saldo": new_limit
+            }),
+            Err(err_msg) => serde_json::json!({
+                "error": err_msg
+            }),
         };
 
         self.send_msg(ctx, MsgType::EstablecerSaldoVehiculo, &payload);
@@ -343,13 +355,12 @@ impl Handler<VisualizarGastos> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, msg: VisualizarGastos, ctx: &mut Self::Context) {
-        let fecha = msg.fecha;
+        let date = msg.date;
 
-        let gastos: Vec<_> = self
-            .cards
-            .values()
-            .flat_map(|c| c.gastos_recientes.iter())
-            .filter(|g| g.timestamp.contains(&fecha))
+        let gastos_filtrados: Vec<_> = self
+            .get_all_expenses()
+            .into_iter()
+            .filter(|g| g.timestamp.contains(&date))
             .map(|g| {
                 serde_json::json!({
                     "card_id": g.card_id,
@@ -361,8 +372,8 @@ impl Handler<VisualizarGastos> for CompanyHandler {
             .collect();
 
         let payload = serde_json::json!({
-            "fecha": fecha,
-            "gastos": gastos,
+            "date": date,
+            "gastos": gastos_filtrados,
         });
 
         self.send_msg(ctx, MsgType::VisualizarGastos, &payload);

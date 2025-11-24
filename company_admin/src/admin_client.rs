@@ -48,26 +48,24 @@ impl CompanyAdminClient {
             match choice.as_str() {
                 "1" => actor_addr.do_send(PedirSaldoTotal),
                 "2" => {
-                    let monto = self.input_number("Monto a cargar: ")?;
-                    actor_addr.do_send(CargarSaldo { monto });
+                    let amount = self.input_number("Monto a cargar: ")?;
+                    actor_addr.do_send(CargarSaldo { amount });
                 }
                 "3" => {
-                    let tarjeta = self.input_string("ID Tarjeta: ")?;
-                    actor_addr.do_send(ChequearLimite {
-                        tarjeta_id: tarjeta,
-                    });
+                    let card = self.input_string("ID Tarjeta: ")?;
+                    actor_addr.do_send(ChequearLimite { card_id: card });
                 }
                 "4" => {
-                    let tarjeta = self.input_string("ID Tarjeta: ")?;
-                    let monto = self.input_number("Nuevo saldo: ")?;
+                    let card = self.input_string("ID Tarjeta: ")?;
+                    let amount = self.input_number("Nuevo saldo: ")?;
                     actor_addr.do_send(EstablecerSaldoVehiculo {
-                        tarjeta_id: tarjeta,
-                        monto,
+                        card_id: card,
+                        amount,
                     });
                 }
                 "5" => {
-                    let fecha = self.input_string("Fecha: ")?;
-                    actor_addr.do_send(VisualizarGastos { fecha });
+                    let date = self.input_string("Fecha: ")?;
+                    actor_addr.do_send(VisualizarGastos { date });
                 }
                 "0" => {
                     println!("Saliendo...");
@@ -89,7 +87,7 @@ impl CompanyAdminClient {
 
     async fn waiting_for_server_response(&self, rx: &mut mpsc::UnboundedReceiver<String>) {
         if let Some(resp) = rx.recv().await {
-            println!("=> Respuesta del servidor: ");
+            println!("\n=> Respuesta del servidor: ");
             println!("{}", resp);
         } else {
             println!("Error recibiendo respuesta!");

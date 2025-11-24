@@ -71,11 +71,9 @@ impl CompanyAdminActor {
     }
 
     fn send_json(&mut self, ctx: &mut Context<Self>, msg_type: MsgType, payload: Value) {
-        let json_text = serde_json::to_string(&payload).unwrap();
-
         if let Some(mut writer) = self.writer.take() {
             let fut = async move {
-                let r = TCPProtocol::send_with_writer(&mut writer, msg_type, &json_text).await;
+                let r = TCPProtocol::send_with_writer(&mut writer, msg_type, &payload).await;
                 (writer, r)
             }
             .into_actor(self)
@@ -153,7 +151,7 @@ impl Handler<CargarSaldo> for CompanyAdminActor {
         self.send_json(
             ctx,
             MsgType::CargarSaldo,
-            serde_json::json!({ "monto": msg.monto }),
+            serde_json::json!({ "amount": msg.amount }),
         );
     }
 }
@@ -165,7 +163,7 @@ impl Handler<ChequearLimite> for CompanyAdminActor {
         self.send_json(
             ctx,
             MsgType::ChequearLimite,
-            serde_json::json!({ "tarjeta_id": msg.tarjeta_id }),
+            serde_json::json!({ "card_id": msg.card_id }),
         );
     }
 }
@@ -177,7 +175,7 @@ impl Handler<EstablecerSaldoVehiculo> for CompanyAdminActor {
         self.send_json(
             ctx,
             MsgType::EstablecerSaldoVehiculo,
-            serde_json::json!({ "tarjeta_id": msg.tarjeta_id, "monto": msg.monto }),
+            serde_json::json!({ "card_id": msg.card_id, "amount": msg.amount }),
         );
     }
 }
@@ -189,7 +187,7 @@ impl Handler<VisualizarGastos> for CompanyAdminActor {
         self.send_json(
             ctx,
             MsgType::VisualizarGastos,
-            serde_json::json!({ "fecha": msg.fecha }),
+            serde_json::json!({ "date": msg.date }),
         );
     }
 }
