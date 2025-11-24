@@ -50,7 +50,6 @@ pub enum GasPumpYPFMessage {
         card_address: String,
     },
     FuelComplete {
-        request: FuelRequestData,
         success: bool,
     },
 }

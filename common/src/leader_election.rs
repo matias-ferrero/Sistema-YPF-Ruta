@@ -37,7 +37,6 @@ pub enum LeaderMessage {
         id_from: usize,
     },
 }
-
 pub struct LeaderElection {
     id: usize,
     socket: UdpSocket,
@@ -52,6 +51,20 @@ pub struct LeaderElection {
     /// This is part of the leader election mechanism, allowing communication
     /// between components involved in the election process.
     mailbox: UnboundedSender<LeaderMessage>,
+}
+
+impl Clone for LeaderElection {
+    fn clone(&self) -> Self {
+        LeaderElection {
+            id: self.id,
+            socket: self.socket.try_clone().expect("Failed to clone UdpSocket"),
+            leader_id: self.leader_id,
+            peers: self.peers.clone(),
+            pumps: self.pumps.clone(),
+            leader_notify: self.leader_notify.clone(),
+            mailbox: self.mailbox.clone(),
+        }
+    }
 }
 
 impl LeaderElection {

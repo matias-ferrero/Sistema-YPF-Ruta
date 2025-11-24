@@ -1,5 +1,6 @@
 use crate::message::{
-    Coordinator, Election, FindLeader, GetLeaderInfo, SetLeader, TcpFuelRequest, UpdatePumps,
+    Coordinator, Election, ExpenseConfirmed, FindLeader, GetLeaderInfo, SetLeader, TcpFuelRequest,
+    UpdatePumps,
 };
 use actix::{Actor, ActorContext, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
@@ -16,7 +17,7 @@ use common::{
 use log::error;
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
@@ -42,6 +43,8 @@ pub struct Pump {
 impl Actor for Pump {
     type Context = Context<Self>;
 }
+use actix::AsyncContext;
+
 impl Pump {
     pub fn new(
         pumps: HashMap<String, bool>,
@@ -168,7 +171,7 @@ impl Pump {
             }
         };
 
-        if let Err(e) = Self::send_fuel_complete(&mut writer, &req_data, ack).await {
+        if let Err(e) = Self::send_fuel_complete(&mut writer, ack).await {
             error!("failed to reply to card {}: {}", peer_addr, e);
         }
     }
@@ -177,6 +180,8 @@ impl Pump {
         request: FuelRequestData,
         _card_address: String,
         leader: Option<Addr<Pump>>,
+        leader_port: Option<u32>,
+        election: Option<&LeaderElection>, // Pass election reference if needed
     ) -> Result<bool, String> {
         fuel_info!("Processing fuel request: {} liters", request.liters);
         if request.liters == 0 {
@@ -187,20 +192,34 @@ impl Pump {
             company_id: request.company_id,
             card_id: request.card_id,
             total: (request.liters as f64) * PRICEPERLITER,
-            date: "2025-11-21".to_string(), //TODO
+            date: "2025-11-21".to_string(),
         };
 
         if let Some(leader_addr) = leader {
-            match Self::send_message_to_lider(leader_addr, expense).await {
-                Ok(ack) => Ok(ack),
-                Err(e) => Err(format!("failed to forward to leader: {}", e)),
+            fuel_info!(" Sending expense to leader: {}", leader_port.unwrap_or(0));
+
+            match leader_addr.send(expense).await {
+                Ok(_) => {
+                    fuel_info!(" Expense sent successfully to leader");
+                    Ok(true)
+                }
+                Err(e) => {
+                    error!(" Failed to send expense to leader: {}", e);
+                    fuel_info!("Leader appears to be down - triggering election");
+
+                    if let Some(election) = election {
+                        election.trigger_election();
+                    }
+                    Err("leader communication failed".to_string())
+                }
             }
         } else {
-            Err("no leader available".to_string())
+            Err("no leader address".to_string())
         }
     }
 
     pub async fn handle_connection(
+        &self,
         _socket: &UdpSocket,
         buffer: &[u8],
         peer_addr: &str,
@@ -214,7 +233,15 @@ impl Pump {
             };
 
             let leader_opt = service_station_address;
-            match Self::process_fuel_request(proto, card_addr_str, leader_opt).await {
+            match Self::process_fuel_request(
+                proto,
+                card_addr_str,
+                leader_opt,
+                self.leader_port.clone(),
+                self.election.as_ref(),
+            )
+            .await
+            {
                 Ok(ack) => {
                     if ack {
                         fuel_info!("leader acknowledged UDP expense");
@@ -292,15 +319,8 @@ impl Pump {
         }
     }
 
-    pub async fn send_fuel_complete(
-        writer: &mut OwnedWriteHalf,
-        request: &FuelRequestData,
-        ack: bool,
-    ) -> Result<(), String> {
-        let complete = GasPumpYPFMessage::FuelComplete {
-            request: request.clone(),
-            success: ack,
-        };
+    pub async fn send_fuel_complete(writer: &mut OwnedWriteHalf, ack: bool) -> Result<(), String> {
+        let complete = GasPumpYPFMessage::FuelComplete { success: ack };
         TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &complete)
             .await
             .map_err(|e| format!("tcp send error: {}", e))
@@ -473,6 +493,80 @@ impl Pump {
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0) as usize
     }
+
+    fn start_expense_timeout(&mut self, ctx: &mut Context<Self>) {
+        if !self.buffered_expenses_pump.is_empty() {
+            ctx.run_later(Duration::from_secs(5), |act, _ctx| {
+                if !act.buffered_expenses_pump.is_empty() {
+                    fuel_info!("Expense timeout - clearing pending expense");
+                    act.buffered_expenses_pump.clear();
+                }
+            });
+        }
+    }
+
+    fn recover_pending_expenses(&mut self) {
+        if self.buffered_expenses_pump.is_empty() {
+            fuel_info!(" Recovering pending expense after leader change");
+
+            // Clone the pending expense
+            for expense in self.buffered_expenses_pump.clone() {
+                // Clear the current pending expense
+                self.buffered_expenses_pump.clear();
+
+                // Retry sending to new leader
+                if let Some(new_leader_addr) = &self.leader_addr {
+                    fuel_info!(
+                        "Resending expense to new leader: {}",
+                        self.leader_port.unwrap_or(0)
+                    );
+
+                    let expense_clone = expense.clone();
+                    let leader_addr_clone = new_leader_addr.clone();
+
+                    tokio::spawn(async move {
+                        if let Err(e) = leader_addr_clone.send(expense_clone).await {
+                            error!("Failed to resend expense to new leader: {}", e);
+                        } else {
+                            fuel_info!("Expense successfully resent to new leader");
+                        }
+                    });
+                } else {
+                    error!("No new leader address available for expense recovery");
+                }
+            }
+        }
+    }
+
+    fn broadcast_leader_failure(&self) {
+        crash_info!(
+            "Broadcasting leader failure to {} pumps",
+            self.addr_pumps.len()
+        );
+
+        for (port, addr) in self.addr_pumps.iter() {
+            // Skip sending to self since we're about to stop
+            if *port != self.get_my_id() as u32 {
+                let election_msg = Election {
+                    sender_port: 0, // Special value indicating leader failure
+                };
+
+                match addr.try_send(election_msg) {
+                    Ok(()) => {
+                        crash_info!("Sent leader failure notification to pump {}", port);
+                    }
+                    Err(e) => {
+                        error!(
+                            "Failed to send leader failure notification to pump {}: {}",
+                            port, e
+                        );
+                    }
+                }
+            }
+        }
+
+        crash_info!("Leader failure broadcast complete");
+    }
 }
 
 impl Handler<UpdatePumps> for Pump {
@@ -504,7 +598,7 @@ impl Handler<UpdatePumps> for Pump {
                 .next()
                 .and_then(|p| p.parse::<u32>().ok())
                 .unwrap_or(0);
-            let max_port = self.addr_pumps.keys().min().copied().unwrap_or(0);
+            let max_port = self.addr_pumps.keys().max().copied().unwrap_or(0);
 
             // add some time
             std::thread::sleep(std::time::Duration::from_millis(100));
@@ -522,10 +616,10 @@ impl Handler<TcpFuelRequest> for Pump {
     fn handle(&mut self, msg: TcpFuelRequest, _ctx: &mut Self::Context) -> Self::Result {
         // capture current leader Addr (actor-local) and forward the
         // request using the existing async helper; return ack boolean.
-        let leader = self.leader_addr.clone();
         let req = msg.request;
         let card_addr = msg.card_address.clone();
-
+        let leader_addr = self.leader_addr.clone();
+        let leader_port = self.leader_port;
         let addr_pumps = self.addr_pumps.clone();
         let my_port = self
             .address
@@ -533,9 +627,18 @@ impl Handler<TcpFuelRequest> for Pump {
             .next()
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(0);
+        let election = self.election.clone();
 
-        let fut = async move {
-            match Pump::process_fuel_request(req, card_addr, leader).await {
+        Box::pin(async move {
+            match Pump::process_fuel_request(
+                req,
+                card_addr,
+                leader_addr,
+                leader_port,
+                election.as_ref(),
+            )
+            .await
+            {
                 Ok(ack) => ack,
                 Err(e) => {
                     error!("process_fuel_request error: {}", e);
@@ -555,9 +658,7 @@ impl Handler<TcpFuelRequest> for Pump {
                     false
                 }
             }
-        };
-
-        Box::pin(fut)
+        })
     }
 }
 
@@ -566,7 +667,7 @@ impl Handler<Election> for Pump {
 
     fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
         //new
-        /*if self.addr_pumps.is_empty() {
+        if self.addr_pumps.is_empty() {
             election_info!(
                 "❌ Pump {} not ready for election - deferring",
                 self.address
@@ -584,7 +685,7 @@ impl Handler<Election> for Pump {
                 }
             });
             return;
-        }*/
+        }
 
         let should_ignore = self.should_ignore_election(&msg);
         election_info!(
@@ -661,6 +762,13 @@ impl Handler<SetLeader> for Pump {
             leader_info!("I AM THE LEADER: {}", self.address);
         } else {
             leader_info!("Leader is: {}", msg.leader_port);
+        }
+        self.election = None; // TODO TAL VEZ SACAR
+        //recovery
+        let old_leader = self.leader_port;
+        if old_leader.is_some() && old_leader != Some(msg.leader_port) {
+            leader_info!("Leader changed - recovering pending expenses");
+            self.recover_pending_expenses();
         }
     }
 }
@@ -746,6 +854,17 @@ impl Handler<crate::message::SetSelfAddr> for Pump {
     }
 }
 
+impl Handler<ExpenseConfirmed> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: ExpenseConfirmed, _ctx: &mut Self::Context) -> Self::Result {
+        if msg.pump_id == self.get_my_id() {
+            fuel_info!(" Expense confirmed by leader - clearing pending");
+            self.buffered_expenses_pump.clear();
+        }
+    }
+}
+
 //Leader
 impl Handler<Expense> for Pump {
     type Result = bool;
@@ -754,12 +873,13 @@ impl Handler<Expense> for Pump {
         if self.is_leader && self.should_crash() {
             crash_info!(" LEADER {} CRASHED while processing expense!", self.address);
 
-            // Reset leader state to simulate crash
+            //TODO
+            self.broadcast_leader_failure();
             self.simulate_crash();
 
-            // Stop processing and trigger election
             _ctx.stop();
-            return false; //TODO SHOULD NOT END HERE, IT SHOULD FIND A NEW LEADER AND RECEIVE THE EXPENSE
+
+            return false;
         }
 
         fuel_info!(
@@ -770,9 +890,16 @@ impl Handler<Expense> for Pump {
             msg.total,
             msg.date
         );
+        self.mailbox_expenses_lider.push_back(msg.clone());
 
-        self.mailbox_expenses_lider.push_back(msg);
-        let ack = self.mailbox_expenses_lider.len() % 2 == 0;
-        ack
+        if let Some(pump_addr) = self.addr_pumps.get(&(msg.company_id as u32)) {
+            let confirmation = ExpenseConfirmed {
+                pump_id: self.get_my_id(),
+                state: self.mailbox_expenses_lider.len() % 2 == 0,
+            };
+            let _ = pump_addr.do_send(confirmation);
+        }
+
+        return true;
     }
 }

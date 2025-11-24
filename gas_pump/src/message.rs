@@ -18,6 +18,16 @@ pub struct Election {
     pub sender_port: u32,
 }
 
+#[derive(Debug, Clone)]
+pub struct ExpenseConfirmed {
+    pub pump_id: usize,
+    pub state: bool,
+}
+
+impl actix::Message for ExpenseConfirmed {
+    type Result = ();
+}
+
 pub struct Coordinator {
     pub sender_port: u32,
 }

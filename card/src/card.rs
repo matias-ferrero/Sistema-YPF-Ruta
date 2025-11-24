@@ -62,8 +62,8 @@ impl Card {
                             Ok(msg_type) => match msg_type {
                                 MsgType::FuelComplete => {
                                     match TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut reader).await {
-                                        Ok(GasPumpYPFMessage::FuelComplete { request, success }) => {
-                                            let fuel_complete = FuelComplete { request, success };
+                                        Ok(GasPumpYPFMessage::FuelComplete { success }) => {
+                                            let fuel_complete = FuelComplete {success };
                                             card_addr.do_send(fuel_complete);
                                         }
                                         Ok(_) => {
