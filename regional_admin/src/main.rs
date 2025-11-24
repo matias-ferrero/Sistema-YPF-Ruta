@@ -54,7 +54,9 @@ async fn main() {
     writer.write_all(msg.as_bytes()).await.unwrap();
     writer.flush().await.unwrap();
 
-    let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT);
+
+    let port = REGIONAL_ADMIN_PORT + regional_id;
+    let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
     println!("Iniciando RegionalAdmin en {}", listen_addr);
 
