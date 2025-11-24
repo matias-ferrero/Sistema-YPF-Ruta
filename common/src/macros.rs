@@ -63,3 +63,14 @@ macro_rules! fuel_debug {
         }
     };
 }
+
+#[macro_export]
+macro_rules! crash_info {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::info;
+            info!("{}", format!($($arg)*).red().bold())
+        }
+    };
+}

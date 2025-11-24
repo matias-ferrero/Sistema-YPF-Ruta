@@ -1,3 +1,4 @@
+use crate::message::Election;
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
@@ -54,7 +55,7 @@ async fn main() {
         addr_pumps.insert(port, pump.clone());
     }
 
-    tokio::time::sleep(Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis((100 * amount) as u64)).await;
     for (_port, pump_addr) in addr_pumps.clone().into_iter() {
         let update = UpdatePumps {
             addr_pumps: addr_pumps.clone(),

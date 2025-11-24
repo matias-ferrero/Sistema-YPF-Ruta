@@ -10,7 +10,9 @@ use common::message::{FuelRequest, MessagesPump};
 use common::message::{GasPumpYPFMessage, MsgType};
 use common::message::{RefuelRequest, SetAddress, Start};
 use common::tcp_protocol::TCPProtocol;
-use common::{election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info};
+use common::{
+    crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info,
+};
 use log::error;
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
@@ -352,7 +354,7 @@ impl Pump {
 
     fn should_crash(&self) -> bool {
         let mut rng = rand::rng();
-        rng.random_bool(0.2) // 20% chance to crash
+        rng.random_bool(0.3) // 20% chance to crash
     }
 
     /// Simulates a crash by resetting leader state
@@ -368,7 +370,7 @@ impl Pump {
         }
         self.election = None;
 
-        leader_info!("Pump {} simulated crash - resetting state", self.address);
+        crash_info!("Pump {} simulated crash - resetting state", self.address);
     }
 
     fn should_ignore_election(&mut self, msg: &Election) -> bool {
@@ -495,20 +497,19 @@ impl Handler<UpdatePumps> for Pump {
         if let Some(election) = &self.election {
             election.update_members_sync(self.address.clone(), self.pumps.clone());
 
-            // Only trigger election from the LOWEST ID pump to avoid race conditions
+            // Only trigger election from the Max ID pump to avoid race conditions
             let my_port = self
                 .address
                 .rsplit(':')
                 .next()
                 .and_then(|p| p.parse::<u32>().ok())
                 .unwrap_or(0);
-            let min_port = self.addr_pumps.keys().min().copied().unwrap_or(0);
+            let max_port = self.addr_pumps.keys().min().copied().unwrap_or(0);
 
-            if !self.leader_assigned && my_port == min_port {
-                election_info!(
-                    "Pump {} (lowest ID) triggering initial election",
-                    self.address
-                );
+            // add some time
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            if !self.leader_assigned && my_port == max_port {
+                election_info!("Pump {} triggering initial election", self.address);
                 election.trigger_election();
             }
         }
@@ -564,6 +565,27 @@ impl Handler<Election> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
+        //new
+        /*if self.addr_pumps.is_empty() {
+            election_info!(
+                "❌ Pump {} not ready for election - deferring",
+                self.address
+            );
+
+            // Defer the message until ready
+            let msg_copy = msg.clone(); // Ensure Election derives Clone
+            use actix::AsyncContext; // Import AsyncContext to use run_later
+            _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
+                if !act.addr_pumps.is_empty() {
+                    election_info!("🔄 Retrying deferred Election for pump {}", act.address);
+                    let _ = ctx.address().try_send(msg_copy);
+                } else {
+                    error!("Pump {} still not ready after defer", act.address);
+                }
+            });
+            return;
+        }*/
+
         let should_ignore = self.should_ignore_election(&msg);
         election_info!(
             "Pump {} received Election from {} (should_ignore={})",
@@ -730,7 +752,7 @@ impl Handler<Expense> for Pump {
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
         if self.is_leader && self.should_crash() {
-            leader_info!(" LEADER {} CRASHED while processing expense!", self.address);
+            crash_info!(" LEADER {} CRASHED while processing expense!", self.address);
 
             // Reset leader state to simulate crash
             self.simulate_crash();

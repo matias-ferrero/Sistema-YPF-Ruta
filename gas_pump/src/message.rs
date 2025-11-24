@@ -13,6 +13,7 @@ impl actix::Message for UpdatePumps {
     type Result = ();
 }
 
+#[derive(Clone)]
 pub struct Election {
     pub sender_port: u32,
 }

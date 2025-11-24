@@ -9,8 +9,6 @@ cargo run --package card --bin card arg1 arg2
 -   arg1 = id_empresa
 -   arg2 = id_tarjeta
 
-TODO:
-
 # surtidor
 
 ```bash

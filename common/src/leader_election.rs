@@ -1,5 +1,5 @@
 // Remove the log import since we'll use custom macros
-use crate::{election_info, leader_info};
+use crate::{election_debug, election_info, leader_info};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use tokio::sync::mpsc::{self as async_mpsc, Sender, UnboundedReceiver, UnboundedSender}; // Add Sender here
@@ -285,7 +285,7 @@ impl LeaderElection {
     }
 
     pub fn stop(&self) {
-        election_info!("[{}] STOP called", self.id);
+        election_debug!("[{}] STOP called", self.id);
 
         let _ = self.mailbox.send(LeaderMessage::Stop);
     }
