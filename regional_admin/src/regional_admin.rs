@@ -20,7 +20,7 @@ impl RegionalAdmin {
         Self { address }
     }
 
-    fn start_listener(&self, ctx: &mut Context<Self>) {
+    pub fn start_listener(&self, ctx: &mut Context<Self>) {
         let listen_address = self.address.clone();
         let admin_addr = ctx.address();
 
