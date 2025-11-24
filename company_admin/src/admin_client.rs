@@ -1,7 +1,7 @@
 use crate::admin_actor::CompanyAdminActor;
 use actix::{Actor, System};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
-use common::messages_company_admin::*;
+use common::message::*;
 use log::info;
 use std::io::{Write, stdin, stdout};
 use tokio::io::AsyncWriteExt;
@@ -46,26 +46,26 @@ impl CompanyAdminClient {
         loop {
             let choice = self.menu()?;
             match choice.as_str() {
-                "1" => actor_addr.do_send(PedirSaldoTotal),
+                "1" => actor_addr.do_send(AskTotalBalance),
                 "2" => {
                     let amount = self.input_number("Monto a cargar: ")?;
-                    actor_addr.do_send(CargarSaldo { amount });
+                    actor_addr.do_send(ChargeBalance { amount });
                 }
                 "3" => {
                     let card = self.input_string("ID Tarjeta: ")?;
-                    actor_addr.do_send(ChequearLimite { card_id: card });
+                    actor_addr.do_send(CheckLimit { card_id: card });
                 }
                 "4" => {
                     let card = self.input_string("ID Tarjeta: ")?;
                     let amount = self.input_number("Nuevo saldo: ")?;
-                    actor_addr.do_send(EstablecerSaldoVehiculo {
+                    actor_addr.do_send(EstablishCarBalance {
                         card_id: card,
                         amount,
                     });
                 }
                 "5" => {
                     let date = self.input_string("Fecha: ")?;
-                    actor_addr.do_send(VisualizarGastos { date });
+                    actor_addr.do_send(CheckExpenses { date });
                 }
                 "0" => {
                     println!("Saliendo...");

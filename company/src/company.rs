@@ -7,8 +7,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task;
 
 use crate::registry::{RegisterCompany, RegistryActor};
-use common::messages_company_admin::MsgType;
-use common::messages_company_admin::*;
+use common::message::*;
 use common::tcp_protocol::TCPProtocol;
 
 #[derive(Debug, Clone)]
@@ -90,29 +89,36 @@ impl CompanyHandler {
                     };
 
                 match msg_type {
-                    MsgType::PedirSaldoTotal => {
-                        addr.do_send(PedirSaldoTotal);
+                    MsgType::AskTotalBalance => {
+                        addr.do_send(AskTotalBalance);
                     }
 
-                    MsgType::CargarSaldo => {
+                    MsgType::ChargeBalance => {
                         let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(CargarSaldo { amount });
+                        addr.do_send(ChargeBalance { amount });
                     }
 
-                    MsgType::ChequearLimite => {
+                    MsgType::CheckLimit => {
                         let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
-                        addr.do_send(ChequearLimite { card_id });
+                        addr.do_send(CheckLimit { card_id });
                     }
 
-                    MsgType::EstablecerSaldoVehiculo => {
+                    MsgType::EstablishCarBalance => {
                         let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
                         let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(EstablecerSaldoVehiculo { card_id, amount });
+                        addr.do_send(EstablishCarBalance { card_id, amount });
                     }
 
-                    MsgType::VisualizarGastos => {
+                    MsgType::CheckExpenses => {
                         let date = payload["date"].as_str().unwrap_or("").to_string();
-                        addr.do_send(VisualizarGastos { date });
+                        addr.do_send(CheckExpenses { date });
+                    }
+
+                    _ => {
+                        println!(
+                            "[CompanyHandler] Received an unknown MsgType: {:?}",
+                            msg_type
+                        );
                     }
                 }
             }
@@ -275,22 +281,22 @@ impl Handler<Disconnect> for CompanyHandler {
     }
 }
 
-impl Handler<PedirSaldoTotal> for CompanyHandler {
+impl Handler<AskTotalBalance> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, _msg: PedirSaldoTotal, ctx: &mut Self::Context) {
+    fn handle(&mut self, _msg: AskTotalBalance, ctx: &mut Self::Context) {
         let payload = serde_json::json!({
             "saldo_total": self.balance
         });
 
-        self.send_msg(ctx, MsgType::PedirSaldoTotal, &payload);
+        self.send_msg(ctx, MsgType::AskTotalBalance, &payload);
     }
 }
 
-impl Handler<CargarSaldo> for CompanyHandler {
+impl Handler<ChargeBalance> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: CargarSaldo, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: ChargeBalance, ctx: &mut Self::Context) {
         let amount = msg.amount;
         let new_balance = match self.add_balance(amount) {
             Ok(new) => new,
@@ -305,14 +311,14 @@ impl Handler<CargarSaldo> for CompanyHandler {
         let payload = serde_json::json!({
             "nuevo_saldo": new_balance
         });
-        self.send_msg(ctx, MsgType::CargarSaldo, &payload);
+        self.send_msg(ctx, MsgType::ChargeBalance, &payload);
     }
 }
 
-impl Handler<ChequearLimite> for CompanyHandler {
+impl Handler<CheckLimit> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: ChequearLimite, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: CheckLimit, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.get_card_limit(id);
 
@@ -326,14 +332,14 @@ impl Handler<ChequearLimite> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::ChequearLimite, &payload);
+        self.send_msg(ctx, MsgType::CheckLimit, &payload);
     }
 }
 
-impl Handler<EstablecerSaldoVehiculo> for CompanyHandler {
+impl Handler<EstablishCarBalance> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: EstablecerSaldoVehiculo, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: EstablishCarBalance, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.set_card_limit(id, msg.amount);
 
@@ -347,14 +353,14 @@ impl Handler<EstablecerSaldoVehiculo> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::EstablecerSaldoVehiculo, &payload);
+        self.send_msg(ctx, MsgType::EstablishCarBalance, &payload);
     }
 }
 
-impl Handler<VisualizarGastos> for CompanyHandler {
+impl Handler<CheckExpenses> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: VisualizarGastos, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: CheckExpenses, ctx: &mut Self::Context) {
         let date = msg.date;
 
         let gastos_filtrados: Vec<_> = self
@@ -376,6 +382,6 @@ impl Handler<VisualizarGastos> for CompanyHandler {
             "gastos": gastos_filtrados,
         });
 
-        self.send_msg(ctx, MsgType::VisualizarGastos, &payload);
+        self.send_msg(ctx, MsgType::CheckExpenses, &payload);
     }
 }

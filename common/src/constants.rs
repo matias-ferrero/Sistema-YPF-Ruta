@@ -1,6 +1,8 @@
 #![allow(dead_code)]
-pub const ADRESS_COMPANY: &str = "127.0.0.1:8080";
-pub const ADRESS_SERVICE_ESTATION: &str = "127.0.0.2:8081"; // TODO SHOULD BE LIST OF SERVICE STATIONS
+pub const ADDRESS_COMPANY: &str = "127.0.0.1:8080";
+pub const PUMP_BASE_PORT: u32 = 9000;
+pub const ADDRESS_PUMP_BASE: &str = "127.0.0.1:";
+pub const PRICEPERLITER: f64 = 1606.0;
 
 pub const LOCALHOST: &str = "127.0.0.1";
 pub const COMPANY_LEADER_PORT: u16 = 60000;
@@ -11,3 +13,7 @@ pub enum OpCodes {
     RefuelRequest,
     GetLimit,
 }
+
+// Default service station address used by Card client. For local testing
+// point it to the leader pump (first pump) which binds to 127.0.0.1:PUMP_BASE_PORT
+pub const ADDRESS_SERVICE_STATION: &str = "127.0.0.1:9001"; // TODO: list of gas pumps

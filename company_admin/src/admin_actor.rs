@@ -5,7 +5,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use common::messages_company_admin::*;
+use common::message::*;
 use common::tcp_protocol::TCPProtocol;
 
 #[allow(dead_code)]
@@ -43,7 +43,7 @@ impl CompanyAdminActor {
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        debug!("Card reader task cancelled gracefully");
+                        debug!("CompanyAdminActor reader task cancelled gracefully");
                         break;
                     }
 
@@ -136,57 +136,57 @@ impl Handler<TcpIncoming> for CompanyAdminActor {
     }
 }
 
-impl Handler<PedirSaldoTotal> for CompanyAdminActor {
+impl Handler<AskTotalBalance> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, _msg: PedirSaldoTotal, ctx: &mut Self::Context) {
-        self.send_json(ctx, MsgType::PedirSaldoTotal, serde_json::json!({}));
+    fn handle(&mut self, _msg: AskTotalBalance, ctx: &mut Self::Context) {
+        self.send_json(ctx, MsgType::AskTotalBalance, serde_json::json!({}));
     }
 }
 
-impl Handler<CargarSaldo> for CompanyAdminActor {
+impl Handler<ChargeBalance> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: CargarSaldo, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: ChargeBalance, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::CargarSaldo,
+            MsgType::ChargeBalance,
             serde_json::json!({ "amount": msg.amount }),
         );
     }
 }
 
-impl Handler<ChequearLimite> for CompanyAdminActor {
+impl Handler<CheckLimit> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: ChequearLimite, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: CheckLimit, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::ChequearLimite,
+            MsgType::CheckLimit,
             serde_json::json!({ "card_id": msg.card_id }),
         );
     }
 }
 
-impl Handler<EstablecerSaldoVehiculo> for CompanyAdminActor {
+impl Handler<EstablishCarBalance> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: EstablecerSaldoVehiculo, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: EstablishCarBalance, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::EstablecerSaldoVehiculo,
+            MsgType::EstablishCarBalance,
             serde_json::json!({ "card_id": msg.card_id, "amount": msg.amount }),
         );
     }
 }
 
-impl Handler<VisualizarGastos> for CompanyAdminActor {
+impl Handler<CheckExpenses> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: VisualizarGastos, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: CheckExpenses, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::VisualizarGastos,
+            MsgType::CheckExpenses,
             serde_json::json!({ "date": msg.date }),
         );
     }

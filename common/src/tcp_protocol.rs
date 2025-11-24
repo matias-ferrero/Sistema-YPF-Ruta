@@ -4,7 +4,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-use crate::messages_company_admin::MsgType;
+use crate::message::MsgType;
 
 /*
  * TCP Protocol implementation for sending and receiving messages.
