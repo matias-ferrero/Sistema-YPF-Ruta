@@ -24,3 +24,17 @@ impl PumpExpense {
         }
     }
 }
+
+#[allow(dead_code)]
+#[derive(Message, Clone, Serialize, Deserialize, Debug)]
+#[rtype(result = "()")]
+pub struct CompanyPaymentProcessed {
+    pub gas_pump_address: String,
+    pub expense: Expense,
+}
+
+impl CompanyPaymentProcessed {
+    pub fn new(gas_pump_address: String, expense: Expense) -> Self {
+        Self { gas_pump_address, expense }
+    }
+}

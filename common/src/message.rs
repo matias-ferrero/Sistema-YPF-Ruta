@@ -9,6 +9,7 @@ pub enum MsgType {
     FuelRequest,
     FuelComplete,
     PumpExpense,
+    PaymentProcessed,
 }
 
 impl MsgType {
@@ -18,6 +19,7 @@ impl MsgType {
             0 => Ok(MsgType::FuelRequest),
             1 => Ok(MsgType::FuelComplete),
             2 => Ok(MsgType::PumpExpense),
+            3 => Ok(MsgType::PaymentProcessed),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -63,6 +65,18 @@ pub enum GasPumpYPFMessage {
 #[derive(Serialize, Deserialize, Debug)]
 pub enum RegionalAdminMessage {
     PumpExpense {
+        pump_address: String,
+        expense: Expense,
+    },
+}
+
+/*
+ * Messages used in the TCP protocol between Company and RegionalAdmin.
+ */
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug)]
+pub enum CompanyMessage {
+    PaymentProcessed {
         pump_address: String,
         expense: Expense,
     },
