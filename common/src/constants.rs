@@ -4,6 +4,11 @@ pub const PUMP_BASE_PORT: u32 = 9000;
 pub const ADDRESS_PUMP_BASE: &str = "127.0.0.1:";
 pub const PRICEPERLITER: f64 = 1606.0;
 
+pub const LOCALHOST: &str = "127.0.0.1";
+pub const COMPANY_LEADER_PORT: u16 = 60000;
+pub const COMPANIES_FINAL_PORT: u16 = 60009;
+// let address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
+
 pub enum OpCodes {
     RefuelRequest,
     GetLimit,

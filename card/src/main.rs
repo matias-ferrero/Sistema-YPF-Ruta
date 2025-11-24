@@ -1,5 +1,5 @@
-use std::env;
 use log::{debug, error};
+use std::env;
 
 mod card;
 mod card_client;
@@ -9,7 +9,7 @@ use card_client::CardClient;
 #[actix_rt::main]
 async fn main() {
     env_logger::init();
-    
+
     let args: Vec<String> = env::args().collect();
     if args.len() != 3 {
         error!("Usage: cargo run --package card --bin card <company_id> <card_id>");
