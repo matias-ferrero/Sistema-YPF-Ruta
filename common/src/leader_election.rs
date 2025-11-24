@@ -1,4 +1,5 @@
-use log::debug; // Import the debug macro
+// Remove the log import since we'll use custom macros
+use crate::{election_info, leader_info};
 use std::collections::HashMap;
 use std::net::UdpSocket;
 use tokio::sync::mpsc::{self as async_mpsc, Sender, UnboundedReceiver, UnboundedSender}; // Add Sender here
@@ -110,15 +111,15 @@ impl LeaderElection {
             match message {
                 LeaderMessage::StartElection => {
                     if leader_elected {
-                        debug!("[{}] Election ignored - leader already elected", self.id);
+                        election_info!("[{}] Election ignored - leader already elected", self.id);
                         continue;
                     }
                     if election_in_progress {
-                        debug!("[{}] Election already in progress", self.id);
+                        election_info!("[{}] Election already in progress", self.id);
                         continue;
                     }
 
-                    debug!("[{}] Starting election", self.id);
+                    election_info!("[{}] Starting election", self.id);
                     election_in_progress = true;
                     got_ok = false;
                     self.leader_id = None;
@@ -142,11 +143,11 @@ impl LeaderElection {
                     }
                 }
                 LeaderMessage::ReceivedOk { id_from } => {
-                    debug!("[{}] Received OK from {}", self.id, id_from);
+                    election_info!("[{}] Received OK from {}", self.id, id_from);
                     got_ok = true;
                 }
                 LeaderMessage::ReceivedCoordinator { id_from } => {
-                    debug!("[{}] Received Coordinator from {}", self.id, id_from);
+                    leader_info!("[{}] Received Coordinator from {}", self.id, id_from);
                     self.leader_id = Some(id_from);
                     leader_elected = true;
                     election_in_progress = false;
@@ -158,10 +159,10 @@ impl LeaderElection {
                 }
                 LeaderMessage::ReceivedElection { id_from } => {
                     if leader_elected {
-                        debug!("[{}] Ignoring election - leader already elected", self.id);
+                        election_info!("[{}] Ignoring election - leader already elected", self.id);
                         continue;
                     }
-                    debug!("[{}] Received Election from {}", self.id, id_from);
+                    election_info!("[{}] Received Election from {}", self.id, id_from);
                     if id_from < self.id {
                         self.send_ok(id_from).await;
                         if !election_in_progress {
@@ -170,7 +171,7 @@ impl LeaderElection {
                     }
                 }
                 LeaderMessage::Stop => {
-                    debug!("[{}] Election stopped", self.id);
+                    election_info!("[{}] Election stopped", self.id);
                     election_in_progress = false;
                     break; // Exit the actor loop
                 }
@@ -203,7 +204,7 @@ impl LeaderElection {
     }
 
     async fn make_me_leader(&mut self) {
-        debug!("[{}] Announcing myself as leader", self.id);
+        leader_info!("[{}] Announcing myself as leader", self.id);
         let msg = self.id_to_msg(b'C');
         for &peer_port in &self.peers {
             let peer_id = peer_port as usize;

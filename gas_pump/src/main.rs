@@ -26,7 +26,6 @@ fn parse_args() -> u32 {
     }
 }
 
-// TODO: Consider moving pump address bookkeeping into a dedicated component.
 #[actix_rt::main]
 async fn main() {
     // Parse arguments
