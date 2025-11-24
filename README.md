@@ -15,12 +15,6 @@ cargo run --package card --bin card arg1 arg2
 cargo run --package gas_pump -- <amount>
 ```
 
-# empresa
-
-```bash
-cargo run --package company
-```
-
 # Running with logs
 
 # info level logs
@@ -37,6 +31,23 @@ RUST_LOG=debug cargo run --package gas_pump -- 1
 
 to get info for a especific pump
 
-```bash
+````bash
 2>&1 | grep 9004
+
+# EmpresaHandler
+
+```bash
+cargo run --package company
+````
+
+# AdminEmpresa
+
+```bash
+cargo run --package company_admin -- <company_id>
+```
+
+# AdminRegional
+
+```bash
+cargo run --package regional_admin -- <reg_admin_id>
 ```
