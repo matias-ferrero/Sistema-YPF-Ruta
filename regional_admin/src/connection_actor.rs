@@ -50,7 +50,7 @@ impl RegionalAdminConnectionActor {
         peer_address: String,
         conn_addr: Addr<RegionalAdminConnectionActor>,
     ) {
-        tokio::spawn(async move {
+        actix::spawn(async move {
             loop {
                 tokio::select! {
                     msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {

@@ -50,6 +50,13 @@ impl RegionalAdminHandler {
 
 impl Actor for RegionalAdminHandler {
     type Context = Context<Self>;
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        println!(
+            "[RegionalAdminHandler {}] Actor desconectado del server.",
+            self.reg_admin_id,
+        );
+    }
 }
 
 /*

@@ -38,7 +38,7 @@ impl RegionalAdmin {
         let listen_address = self.address.clone();
         let admin_addr = ctx.address();
 
-        tokio::spawn(async move {
+        actix::spawn(async move {
             let listener = match TcpListener::bind(&listen_address).await {
                 Ok(l) => {
                     debug!(
@@ -84,7 +84,7 @@ impl RegionalAdmin {
             regional_id, company_addr
         );
 
-        tokio::spawn(async move {
+        actix::spawn(async move {
             match TcpStream::connect(&company_addr).await {
                 Ok(mut stream) => {
                     debug!(

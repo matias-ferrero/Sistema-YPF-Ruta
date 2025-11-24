@@ -194,22 +194,26 @@ impl Message for SetAddress {
 }
 
 /*--------COMPANY ADMIN CLIENT / COMPANY HANDLER MESSAGES-------- */
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct AskTotalBalance;
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct ChargeBalance {
     pub amount: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckLimit {
     pub card_id: String,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct EstablishCarBalance {
@@ -217,6 +221,7 @@ pub struct EstablishCarBalance {
     pub amount: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckExpenses {
