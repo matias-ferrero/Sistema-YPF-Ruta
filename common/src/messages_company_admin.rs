@@ -1,30 +1,31 @@
 use actix::Message;
 use num_derive::{FromPrimitive, ToPrimitive};
+use serde::{Deserialize, Serialize};
 
-#[derive(Message)]
+#[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct PedirSaldoTotal;
 
-#[derive(Message)]
+#[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CargarSaldo {
     pub monto: u32,
 }
 
-#[derive(Message)]
+#[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct ChequearLimite {
     pub tarjeta_id: String,
 }
 
-#[derive(Message)]
+#[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct EstablecerSaldoVehiculo {
     pub tarjeta_id: String,
     pub monto: u32,
 }
 
-#[derive(Message)]
+#[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct VisualizarGastos {
     pub fecha: String,

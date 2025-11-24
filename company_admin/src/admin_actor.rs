@@ -1,56 +1,72 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, Message, System, WrapFuture};
-use log::info;
+use log::debug;
 use serde_json::Value;
-use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
-use tokio::task;
+use tokio_util::sync::CancellationToken;
 
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use common::messages_company_admin::*;
 use common::tcp_protocol::TCPProtocol;
 
-pub enum AdminMessage {
-    PedirSaldoTotal,
-    CargarSaldo { monto: u32 },
-    ChequearLimite { tarjeta_id: String },
-    EstablecerSaldoVehiculo { tarjeta_id: String, monto: u32 },
-    VisualizarGastos { fecha: String },
-}
-
 #[allow(dead_code)]
 pub struct CompanyAdminActor {
-    company_id: u32,
-    server_address: String,
-    sender: mpsc::UnboundedSender<String>,
+    reader: Option<OwnedReadHalf>,
     writer: Option<OwnedWriteHalf>,
+    company_id: u32,
+    sender: mpsc::UnboundedSender<String>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 
 impl CompanyAdminActor {
-    pub fn new(company_id: u32, sender: mpsc::UnboundedSender<String>) -> Self {
+    pub fn new(
+        writer: OwnedWriteHalf,
+        reader: OwnedReadHalf,
+        company_id: u32,
+        sender: mpsc::UnboundedSender<String>,
+    ) -> Self {
         Self {
+            reader: Some(reader),
+            writer: Some(writer),
             company_id,
-            server_address: format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT),
             sender,
-            writer: None,
+            reader_task_cancel_token: None,
         }
     }
 
-    fn spawn_reader_loop(&self, mut reader: OwnedReadHalf, addr: actix::Addr<Self>) {
-        task::spawn(async move {
+    fn spawn_reader_loop(
+        &self,
+        mut reader: tokio::net::tcp::OwnedReadHalf,
+        addr: actix::Addr<CompanyAdminActor>,
+        cancel_token: CancellationToken,
+    ) {
+        tokio::spawn(async move {
             loop {
-                let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
-                    Ok(m) => m,
-                    Err(_) => break,
-                };
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        debug!("Card reader task cancelled gracefully");
+                        break;
+                    }
 
-                let payload: Value = match TCPProtocol::receive_msg_from_reader(&mut reader).await {
-                    Ok(p) => p,
-                    Err(_) => break,
-                };
-
-                addr.do_send(TcpIncoming { msg_type, payload });
+                    msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                        match msg_type_result {
+                            Ok(msg_type) => {
+                                let payload: Value = match TCPProtocol::receive_msg_from_reader(&mut reader).await {
+                                    Ok(p) => p,
+                                    Err(_) => break,
+                                };
+                                addr.do_send(TcpIncoming { msg_type, payload });
+                            },
+                            Err(_) => {
+                                debug!("Connection to server closed");
+                                debug!("Terminating program - cannot proceed without server connection");
+                                System::current().stop();
+                                std::process::exit(1);
+                            }
+                        }
+                    }
+                }
             }
+            debug!("CompanyAdmin TCP reader task terminated");
         });
     }
 
@@ -78,53 +94,29 @@ impl CompanyAdminActor {
 impl Actor for CompanyAdminActor {
     type Context = Context<Self>;
 
+    fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
+        if let Some(token) = &self.reader_task_cancel_token {
+            token.cancel();
+            debug!("Cancelling CompanyAdmin reader task...");
+        }
+        actix::Running::Stop
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        debug!("CompanyAdmin actor stopped");
+    }
+
     fn started(&mut self, ctx: &mut Context<Self>) {
-        let company_id = self.company_id;
-        let server_address = self.server_address.clone();
+        println!("[COMPANY ADMIN {}] Actor Iniciado!", self.company_id);
+        let reader = self.reader.take().unwrap();
 
-        let fut = async move { TCPProtocol::new(&server_address).await }
-            .into_actor(self)
-            .map(move |result, actor, ctx| match result {
-                Ok(tcp_protocol) => {
-                    let (reader, mut writer) = tcp_protocol.into_split();
+        let cancel_token = CancellationToken::new();
+        self.reader_task_cancel_token = Some(cancel_token.clone());
 
-                    // ---------------------------
-                    // 1) IDENTIFICACIÓN AL SERVER
-                    // ---------------------------
-                    // enviamos:
-                    //   COMPANY <company_id>\n
-                    let id_message = format!("COMPANY {}\n", company_id);
+        let addr = ctx.address();
 
-                    ctx.spawn(
-                        async move {
-                            let _ = writer.write_all(id_message.as_bytes()).await;
-                            writer
-                        }
-                        .into_actor(actor)
-                        .map(|writer, actor, _ctx| {
-                            actor.writer = Some(writer);
-                        }),
-                    );
-
-                    // ---------------------------
-                    // 2) LANZAR LECTOR TCP
-                    // ---------------------------
-                    let addr = ctx.address();
-                    actor.spawn_reader_loop(reader, addr);
-                }
-
-                Err(e) => {
-                    info!(
-                        "Failed to connect to server at {}: {}",
-                        actor.server_address, e
-                    );
-                    info!("Terminating program - cannot proceed without server connection");
-                    System::current().stop();
-                    std::process::exit(1);
-                }
-            });
-
-        ctx.wait(fut);
+        // arrancamos SOLO el loop lector
+        self.spawn_reader_loop(reader, addr, cancel_token);
     }
 }
 
@@ -146,46 +138,58 @@ impl Handler<TcpIncoming> for CompanyAdminActor {
     }
 }
 
-impl Message for AdminMessage {
+impl Handler<PedirSaldoTotal> for CompanyAdminActor {
     type Result = ();
+
+    fn handle(&mut self, _msg: PedirSaldoTotal, ctx: &mut Self::Context) {
+        self.send_json(ctx, MsgType::PedirSaldoTotal, serde_json::json!({}));
+    }
 }
 
-impl Handler<AdminMessage> for CompanyAdminActor {
+impl Handler<CargarSaldo> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: AdminMessage, ctx: &mut Context<Self>) {
-        match msg {
-            AdminMessage::PedirSaldoTotal => {
-                self.send_json(ctx, MsgType::PedirSaldoTotal, serde_json::json!({}));
-            }
-            AdminMessage::CargarSaldo { monto } => {
-                self.send_json(
-                    ctx,
-                    MsgType::CargarSaldo,
-                    serde_json::json!({ "monto": monto }),
-                );
-            }
-            AdminMessage::ChequearLimite { tarjeta_id } => {
-                self.send_json(
-                    ctx,
-                    MsgType::ChequearLimite,
-                    serde_json::json!({ "tarjeta_id": tarjeta_id }),
-                );
-            }
-            AdminMessage::EstablecerSaldoVehiculo { tarjeta_id, monto } => {
-                self.send_json(
-                    ctx,
-                    MsgType::EstablecerSaldoVehiculo,
-                    serde_json::json!({ "tarjeta_id": tarjeta_id, "monto": monto }),
-                );
-            }
-            AdminMessage::VisualizarGastos { fecha } => {
-                self.send_json(
-                    ctx,
-                    MsgType::VisualizarGastos,
-                    serde_json::json!({ "fecha": fecha }),
-                );
-            }
-        }
+    fn handle(&mut self, msg: CargarSaldo, ctx: &mut Self::Context) {
+        self.send_json(
+            ctx,
+            MsgType::CargarSaldo,
+            serde_json::json!({ "monto": msg.monto }),
+        );
+    }
+}
+
+impl Handler<ChequearLimite> for CompanyAdminActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: ChequearLimite, ctx: &mut Self::Context) {
+        self.send_json(
+            ctx,
+            MsgType::ChequearLimite,
+            serde_json::json!({ "tarjeta_id": msg.tarjeta_id }),
+        );
+    }
+}
+
+impl Handler<EstablecerSaldoVehiculo> for CompanyAdminActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: EstablecerSaldoVehiculo, ctx: &mut Self::Context) {
+        self.send_json(
+            ctx,
+            MsgType::EstablecerSaldoVehiculo,
+            serde_json::json!({ "tarjeta_id": msg.tarjeta_id, "monto": msg.monto }),
+        );
+    }
+}
+
+impl Handler<VisualizarGastos> for CompanyAdminActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: VisualizarGastos, ctx: &mut Self::Context) {
+        self.send_json(
+            ctx,
+            MsgType::VisualizarGastos,
+            serde_json::json!({ "fecha": msg.fecha }),
+        );
     }
 }
