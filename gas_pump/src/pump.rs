@@ -58,7 +58,7 @@ impl Pump {
         bind_addr: String,
         regional_admin_addr: String,
     ) -> Addr<Pump> {
-        let actor_addr = Pump::create(move |_ctx| {
+        Pump::create(move |_ctx| {
             let mut pump = Pump::new(
                 pumps.clone(),
                 leader_assigned.clone(),
@@ -73,9 +73,7 @@ impl Pump {
             );
 
             pump
-        });
-
-        actor_addr
+        })
     }
 
     pub fn listen_for_card_connection(&self) {
@@ -167,7 +165,7 @@ impl Pump {
         let expense = common::message::Expense {
             company_id: request.company_id,
             card_id: request.card_id,
-            total: (request.liters as u32) * PRICEPERLITER,
+            total: request.liters * PRICEPERLITER,
             date: "2025-11-21".to_string(), //TODO
         };
 
@@ -353,7 +351,6 @@ impl Handler<Expense> for Pump {
 
         // TODO: send to admin regional and wait for their ack
         // For now, immediately send responde to sender:
-        let ack = self.mailbox_expenses_lider.len() % 2 == 0;
-        ack
+        self.mailbox_expenses_lider.len().is_multiple_of(2)
     }
 }
