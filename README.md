@@ -18,6 +18,7 @@ TODO:
 ```bash
 cargo run --package gas_pump -- <amount>
 ```
+
 ## Running with logs
 
 ### info level logs
@@ -56,59 +57,62 @@ cargo run --package company_admin -- <company_id>
 cargo run --package regional_admin -- <reg_admin_id>
 ```
 
-# Test
+# Tests
 
-## Global System Tests
-
-### Run all global tests
-
-```bash
-RUST_LOG=info cargo test -p integration-tests -- --nocapture
-```
-
-### Run specific global tests
-
-```bash
-RUST_LOG=info cargo test -p integration-tests test_complete_system_end_to_end -- --nocapture
-RUST_LOG=info cargo test -p integration-tests test_global_bully_algorithm -- --nocapture
-RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapture
-RUST_LOG=info cargo test -p integration-tests test_expense_consistency_during_leader_changes -- --nocapture
-```
-
-## Listing tests
+## Listing Available Tests
 
 ```bash
 cargo test -p integration-tests -- --list
 ```
 
-# 2. Run all tests to see them work
+## Running All Tests
 
 ```bash
-cargo test -p integration-tests -- --nocapture
+RUST_LOG=info cargo test -p integration-tests -- --nocapture
 ```
 
-### Run tests by category
+## Running Specific Tests
+
+### End-to-End System Tests
 
 ```bash
-# Bully algorithm tests
+RUST_LOG=info cargo test -p integration-tests test_complete_system_end_to_end -- --nocapture
+RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapture
+```
+
+### Bully Algorithm Tests
+
+```bash
+RUST_LOG=info cargo test -p integration-tests test_global_bully_algorithm -- --nocapture
+RUST_LOG=info cargo test -p integration-tests bully -- --nocapture
+```
+
+### Expense Processing Tests
+
+```bash
+RUST_LOG=info cargo test -p integration-tests test_expense_consistency_during_leader_changes -- --nocapture
+RUST_LOG=info cargo test -p integration-tests expense -- --nocapture
+```
+
+### Communication Tests (Run individually to avoid port conflicts)
+
+```bash
+cargo test -p integration-tests test_company_expense_processing -- --nocapture
+cargo test -p integration-tests test_card_pump_communication_only -- --nocapture
+cargo test -p integration-tests test_regional_admin_pump_connection -- --nocapture
+```
+
+### Integration Tests by Category
+
+```bash
+# All bully algorithm tests
 RUST_LOG=info cargo test -p integration-tests bully -- --nocapture
 
-# Expense recovery tests
+# All expense recovery tests
 RUST_LOG=info cargo test -p integration-tests expense -- --nocapture
 
-# Integration tests
+# All integration tests
 RUST_LOG=info cargo test -p integration-tests integration -- --nocapture
-```
-
-```bash
-# Bully algorithm tests
-cargo test -p integration-tests bully -- --nocapture
-
-# Expense recovery tests
- cargo test -p integration-tests expense -- --nocapture
-
-# Integration tests
-cargo test -p integration-tests integration -- --nocapture
 ```
 
 ## Test Live System
