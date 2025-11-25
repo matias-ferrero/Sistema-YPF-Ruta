@@ -1,4 +1,4 @@
-use log::{error, info};
+use log::{debug, error};
 use std::env;
 
 mod admin_actor;
@@ -11,14 +11,14 @@ async fn main() {
 
     let args: Vec<String> = env::args().collect();
     if args.len() != 2 {
-        error!("Uso: company_admin <company_id>");
+        debug!("Uso: company_admin <company_id>");
         return;
     }
 
     let company_id: u32 = match args[1].parse() {
         Ok(id) => id,
         Err(_) => {
-            error!("Error: Company ID must be a valid number");
+            debug!("Error: Company ID must be a valid number");
             return;
         }
     };
@@ -26,6 +26,6 @@ async fn main() {
     let client = CompanyAdminClient::new(company_id);
     match client.run().await {
         Ok(()) => (),
-        Err(e) => info!("ERROR: {}", e),
+        Err(e) => error!("ERROR: {}", e),
     }
 }

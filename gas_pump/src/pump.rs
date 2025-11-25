@@ -1117,7 +1117,7 @@ impl Handler<Election> for Pump {
             use actix::AsyncContext; // Import AsyncContext to use run_later
             _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
                 if !act.addr_pumps.is_empty() {
-                    election_info!("🔄 Retrying deferred Election for pump {}", act.address);
+                    election_info!("Retrying deferred Election for pump {}", act.address);
                     let _ = ctx.address().try_send(msg_copy);
                 } else {
                     error!("Pump {} still not ready after defer", act.address);
@@ -1382,7 +1382,7 @@ impl Handler<CrashRecovery> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: CrashRecovery, _ctx: &mut Self::Context) -> Self::Result {
-        crash_info!("🔄 PUMP {} RECOVERING FROM CRASH", self.address);
+        crash_info!("PUMP {} RECOVERING FROM CRASH", self.address);
 
         // Reinitialize basic state (but don't assume leadership)
         self.leader_assigned = false;
@@ -1421,7 +1421,7 @@ impl Handler<RandomCrashTrigger> for Pump {
 
     fn handle(&mut self, _msg: RandomCrashTrigger, _ctx: &mut Self::Context) -> Self::Result {
         if self.should_crash() {
-            crash_info!("🎯 RANDOM CRASH TRIGGERED for pump {}", self.address);
+            crash_info!("RANDOM CRASH TRIGGERED for pump {}", self.address);
             self.simulate_crash();
         }
 
