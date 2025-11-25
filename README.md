@@ -37,12 +37,6 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
 *Figura: Diagrama de actores.*
 
 ---
-
-<img src="./docs/diagramas/Diagramadeentidadesprincipales.png">
-
-*Figura: Diagrama de entidades.*
-
----
 ### Administrador de Empresa (CompanyAdminActor)
 **Finalidad:**
 Intermediario entre el usuario administrador y el sistema. Permite establecer límites de tarjetas, cargar saldo, consultar gastos y el límite total de las tarjetas. Se comunica con el CompanyHandler vía TCP.
