@@ -164,7 +164,7 @@ impl Actor for RegionalAdminHandler {
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        println!(
+        info!(
             "[RegionalAdminHandler {}] Actor stopped!",
             self.reg_admin_id,
         );

@@ -228,19 +228,44 @@ impl CompanyHandler {
     pub fn process_transaction(&mut self, new_gasto: Expense) -> Result<(), String> {
         let amount = new_gasto.total;
 
+        info!(
+            "[CompanyHandler {}] → Expense received: card_id={}, total={}, date={}",
+            self.company_id, new_gasto.card_id, amount, new_gasto.date
+        );
+        debug!(
+            "[CompanyHandler {}] Previous state: total_balance={}, registered_cards={}",
+            self.company_id,
+            self.balance,
+            self.cards.len()
+        );
+
         if amount == 0 || amount > self.balance {
             return Err(format!("Amount of transaction invalid: {}", amount));
         }
 
         // if card is not registered, register it automatically
         let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
+            info!(
+                "[CompanyHandler {}] → Card {} not found. Registering new card...",
+                self.company_id, new_gasto.card_id
+            );
             Card {
                 saldo_actual: self.balance, // o 0, según lógica
                 gastos_recientes: Vec::new(),
             }
         });
 
+        debug!(
+            "[CompanyHandler {}] Previous state of Card {}: actual_balance={}",
+            self.company_id, new_gasto.card_id, card.saldo_actual
+        );
+
         if card.saldo_actual < amount {
+            debug!(
+                "[CompanyHandler {}] Limit reached in Card {}: balance={}, price={}",
+                self.company_id, new_gasto.card_id, card.saldo_actual, amount
+            );
+
             return Err(format!(
                 "Limit reached! You can't spend more than {} !",
                 card.saldo_actual
@@ -250,6 +275,11 @@ impl CompanyHandler {
         card.saldo_actual -= amount;
         self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
+
+        debug!(
+            "[CompanyHandler {}] Final state after transaction: total_balance={}, card_balance={}",
+            self.company_id, self.balance, card.saldo_actual
+        );
 
         self.persist_state();
         Ok(())
@@ -395,8 +425,25 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
     type Result = bool;
 
     fn handle(&mut self, msg: ProcessPumpExpense, _ctx: &mut Self::Context) -> Self::Result {
-        let result = self.process_transaction(msg.expense);
-        result.is_ok()
+        debug!(
+            "[CompanyHandler {}] → Processing Expense received...",
+            self.company_id
+        );
+
+        let ok = self.process_transaction(msg.expense).is_ok();
+        if ok {
+            info!(
+                "[CompanyHandler {}] Transaction final result: SUCCESS",
+                self.company_id
+            );
+        } else {
+            info!(
+                "[CompanyHandler {}] Transaction final result: FAILED",
+                self.company_id
+            );
+        }
+
+        ok
     }
 }
 
