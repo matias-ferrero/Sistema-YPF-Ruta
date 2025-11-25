@@ -28,7 +28,7 @@ async fn main() {
         }
     };
 
-    let port = REGIONAL_ADMIN_PORT + regional_id;
+    let port = REGIONAL_ADMIN_PORT;
     let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
     println!("Iniciando RegionalAdmin en {}", listen_addr);

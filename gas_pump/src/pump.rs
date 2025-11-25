@@ -1,15 +1,18 @@
+use crate::message::PumpMessage;
 use crate::message::SendToRegionalAdmin;
 use crate::message::{
     ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, GetLeaderInfo, SetLeader,
     StoreRegionalAdminConnection, TcpFuelRequest, UpdatePumps,
 };
+// or, if it's in another module:
 use actix::fut::ActorFutureExt;
 use actix::{Actor, ActorContext, Addr, Context, Handler, ResponseFuture, WrapFuture};
-use actix::{Actor, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::leader_election::{LeaderElection, LeaderEvent};
 use common::message::Expense;
 use common::message::FuelRequestData;
+use regional_admin::message::CompanyPaymentProcessed;
+
 use common::message::RegionalAdminMessage;
 use common::message::{FuelRequest, MessagesPump};
 use common::message::{GasPumpYPFMessage, MsgType};
@@ -24,8 +27,6 @@ use rand::Rng;
 use rustls::{Certificate, PrivateKey};
 
 use actix::AsyncContext;
-use log::error; // Import AsyncContext to use run_later
-
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -34,6 +35,16 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
+    reader: Option<OwnedReadHalf>, // ✅ Add reader
+}
+
+impl PumpRegionalAdminConnection {
+    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
+        Self {
+            writer: Some(writer),
+            reader: Some(reader),
+        }
+    }
 }
 
 impl Actor for PumpRegionalAdminConnection {
@@ -41,36 +52,59 @@ impl Actor for PumpRegionalAdminConnection {
 }
 
 impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnection {
-    type Result = ();
+    type Result = ResponseFuture<bool>;
 
     fn handle(
         &mut self,
         msg: crate::message::SendToRegionalAdmin,
-        ctx: &mut Self::Context,
+        _ctx: &mut Self::Context,
     ) -> Self::Result {
-        if let Some(mut writer) = self.writer.take() {
-            let fut = async move {
-                let result =
-                    TCPProtocol::send_with_writer(&mut writer, msg.msg_type, &msg.content).await;
-                (writer, result)
+        let mut writer = self.writer.take();
+        let mut reader = self.reader.take();
+
+        Box::pin(async move {
+            // Send the message
+            if let Some(ref mut w) = writer {
+                let send_result =
+                    TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
+                if let Err(e) = send_result {
+                    error!("Failed to send to Regional Admin: {}", e);
+                    return false;
+                }
             }
-            .into_actor(self)
-            .map(|(writer, result), actor, _ctx| {
-                actor.writer = Some(writer);
-                match result {
-                    Ok(()) => {
-                        info!("Message sent to Regional Admin successfully");
+
+            // Wait for response
+            if let Some(ref mut r) = reader {
+                match TCPProtocol::receive_msg_type_from_reader(r).await {
+                    Ok(MsgType::PaymentProcessed) => {
+                        match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(r).await {
+                            Ok(common::message::CompanyMessage::PaymentProcessed { accepted, .. }) => {
+                                info!("Received payment response: accepted={}", accepted);
+                                accepted
+                            }
+                            Err(e) => {
+                                error!("Failed to parse payment response: {}", e);
+                                false
+                            }
+                        }
+                    }
+                    Ok(other_type) => {
+                        error!(
+                            "Unexpected message type from Regional Admin: {:?}",
+                            other_type
+                        );
+                        false
                     }
                     Err(e) => {
-                        error!("Failed to send message to Regional Admin: {}", e);
+                        error!("Failed to read response from Regional Admin: {}", e);
+                        false
                     }
                 }
-            });
-
-            ctx.wait(fut);
-        } else {
-            error!("TCP writer not available - cannot send message");
-        }
+            } else {
+                error!("No TCP reader available for response");
+                false
+            }
+        })
     }
 }
 
@@ -351,7 +385,7 @@ impl Pump {
         // Start QUIC listener for pump-to-pump
         self.start_quic_listener_for_pumps(pump_addr.clone());
 
-        // 🎯 Start random crash system
+        // Start random crash system
         self.start_random_crash_system();
     }
 
@@ -676,14 +710,14 @@ impl Pump {
         let pump_addr = match &self.self_addr {
             Some(addr) => addr.clone(),
             None => {
-                error!("❌ Cannot connect to Regional Admin: self_addr not set");
+                error!("Cannot connect to Regional Admin: self_addr not set");
                 return;
             }
         };
         let my_address = self.address.clone();
 
         info!(
-            "🔌 Pump {} connecting to Regional Admin at {}",
+            "Pump {} connecting to Regional Admin at {}",
             my_address, regional_addr
         );
 
@@ -691,29 +725,26 @@ impl Pump {
             match tokio::net::TcpStream::connect(&regional_addr).await {
                 Ok(stream) => {
                     info!(
-                        "✅ Pump {} connected to Regional Admin at {}",
+                        "Pump {} connected to Regional Admin at {}",
                         my_address, regional_addr
                     );
 
                     let (reader, writer) = stream.into_split();
 
-                    let conn_actor =
-                        PumpRegionalAdminConnection::create(|_ctx| PumpRegionalAdminConnection {
-                            writer: Some(writer),
-                        });
+                    // Pass both reader and writer
+                    let conn_actor = PumpRegionalAdminConnection::create(|_ctx| {
+                        PumpRegionalAdminConnection::new(reader, writer)
+                    });
 
-                    // Store the connection
                     pump_addr.do_send(StoreRegionalAdminConnection {
                         connection: conn_actor,
                     });
                 }
                 Err(e) => {
                     error!(
-                        "❌ Failed to connect to Regional Admin at {}: {}",
+                        "Failed to connect to Regional Admin at {}: {}",
                         regional_addr, e
                     );
-
-                    // Retry after delay
                     tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
                     pump_addr.do_send(ConnectToRegionalAdmin);
                 }
@@ -888,7 +919,7 @@ impl Pump {
             }
         };
 
-        election_debug!("📨PUMP QUIC message: {}", msg_str);
+        election_debug!("PUMP QUIC message: {}", msg_str);
 
         // Parse pump-to-pump messages
         match Self::parse_pump_message(&msg_str) {
@@ -1024,7 +1055,6 @@ impl Pump {
                     // Always trigger crash every check
                     match self_addr.send(RandomCrashTrigger).await {
                         Ok(_) => {
-                            crash_info!(" Random crash triggered successfully!");
                             break;
                         }
                         Err(e) => {
@@ -1154,7 +1184,7 @@ impl Handler<TcpFuelRequest> for Pump {
 
     fn handle(&mut self, msg: TcpFuelRequest, _ctx: &mut Self::Context) -> Self::Result {
         if self.should_crash_for_operation(CrashableOperation::NormalOperation) {
-            crash_info!("💥 CRASH during fuel request processing");
+            crash_info!("CRASH during fuel request processing");
             self.simulate_crash();
             return Box::pin(async { false });
         }
@@ -1208,62 +1238,57 @@ impl Handler<Election> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
+        if !self.crash_safe_election_processing(&msg) {
+            return; // Crashed during election
+        }
         if self.addr_pumps.is_empty() {
             election_info!(" Pump {} not ready for election - deferring", self.address);
-            if !self.crash_safe_election_processing(&msg) {
-                return; // Crashed during election
-            }
-
-            if self.addr_pumps.is_empty() {
-                election_info!(" Pump {} not ready for election - deferring", self.address);
-                // Defer the message until ready
-                let msg_copy = msg.clone(); // Ensure Election derives Clone
-                use actix::AsyncContext; // Import AsyncContext to use run_later
-                _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
-                    if !act.addr_pumps.is_empty() {
-                        election_info!("Retrying deferred Election for pump {}", act.address);
-                        let _ = ctx.address().try_send(msg_copy);
-                    } else {
-                        error!("Pump {} still not ready after defer", act.address);
-                    }
-                });
-                return;
-            }
-
-            let should_ignore = self.should_ignore_election(&msg);
-            election_info!(
-                "Pump {} received Election from {} (should_ignore={})",
-                self.address,
-                msg.sender_port,
-                should_ignore
-            );
-
-            if should_ignore {
-                election_info!(" Election ignored by pump {}", self.address);
-                return;
-            }
-
-            if self.leader_assigned && msg.sender_port != 0 {
-                election_info!(" Ignoring election - leader already stable");
-                return;
-            }
-
-            // Ensure election system is initialized
-            if !self.ensure_election_initialized() {
-                election_info!(" Failed to initialize election for pump {}", self.address);
-                return;
-            }
-
-            // Apply debouncing to prevent spam
-            if self.is_election_too_recent() {
-                election_info!("Election too recent for pump {}", self.address);
-                return;
-            }
-
-            // Process the election based on Bully algorithm
-            election_info!("Processing election message for pump {}", self.address);
-            self.process_bully_election(msg.sender_port);
+            // Defer the message until ready
+            let msg_copy = msg.clone(); // Ensure Election derives Clone
+            use actix::AsyncContext; // Import AsyncContext to use run_later
+            _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
+                if !act.addr_pumps.is_empty() {
+                    election_info!("Retrying deferred Election for pump {}", act.address);
+                    let _ = ctx.address().try_send(msg_copy);
+                } else {
+                    error!("Pump {} still not ready after defer", act.address);
+                }
+            });
+            return;
         }
+
+        let should_ignore = self.should_ignore_election(&msg);
+        election_info!(
+            "Pump {} received Election from {} (should_ignore={})",
+            self.address,
+            msg.sender_port,
+            should_ignore
+        );
+
+        if should_ignore {
+            election_info!(" Election ignored by pump {}", self.address);
+            return;
+        }
+
+        if self.leader_assigned && msg.sender_port != 0 {
+            election_info!(" Ignoring election - leader already stable");
+            return;
+        }
+
+        // Ensure election system is initialized
+        if !self.ensure_election_initialized() {
+            election_info!(" Failed to initialize election for pump {}", self.address);
+            return;
+        }
+
+        // Apply debouncing to prevent spam
+        if self.is_election_too_recent() {
+            election_info!("Election too recent for pump {}", self.address);
+            return;
+        }
+
+        election_info!("Processing election message for pump {}", self.address);
+        self.process_bully_election(msg.sender_port);
     }
 }
 
@@ -1296,19 +1321,26 @@ impl Handler<SetLeader> for Pump {
         }
 
         let old_leader = self.leader_port;
-        // Update state
+
+        // Update state - fix the leader address assignment
         self.leader_port = Some(msg.leader_port);
         self.is_leader = self.address.ends_with(&msg.leader_port.to_string());
         self.leader_assigned = true;
+
+        // Always set leader_addr from addr_pumps, regardless of whether this pump is the leader
         self.leader_addr = self.addr_pumps.get(&msg.leader_port).cloned();
 
         if self.is_leader {
             leader_info!("I AM THE LEADER: {}", self.address);
         } else {
-            leader_info!("Leader is: {}", msg.leader_port);
+            leader_info!(
+                "Leader is: {} (address: {:?})",
+                msg.leader_port,
+                self.leader_addr
+            );
         }
 
-        self.election = None; // TODO TAL VEZ SACAR
+        self.election = None;
 
         if old_leader.is_some() && old_leader != Some(msg.leader_port) {
             leader_info!("Leader changed - recovering pending expenses");
@@ -1403,13 +1435,13 @@ impl Handler<ExpenseConfirmed> for Pump {
 
 //Leader
 impl Handler<Expense> for Pump {
-    type Result = bool;
+    type Result = ResponseFuture<bool>;
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
         if self.should_crash_for_operation(CrashableOperation::ExpenseForwarding) {
             crash_info!("CRASH while handling expense ${}", msg.total);
             self.simulate_crash();
-            return false;
+            return Box::pin(async { false });
         }
 
         fuel_info!(
@@ -1424,44 +1456,79 @@ impl Handler<Expense> for Pump {
         self.mailbox_expenses_lider.push_back(msg.clone());
         self.connect_to_regional_admin();
 
-        // Use proper message passing instead of direct connection usage
-        if self.regional_admin_connection.is_some() {
-            let regional_msg = RegionalAdminMessage::PumpExpense {
-                pump_address: self.address.clone(),
-                expense: msg.clone(),
-            };
+        // Clone data for async block
+        let regional_admin_connection = self.regional_admin_connection.clone();
+        let pump_address = self.address.clone();
+        let expense = msg.clone();
+        let addr_pumps = self.addr_pumps.clone();
+        let my_id = self.get_my_id();
 
-            let send_msg = SendToRegionalAdmin {
-                msg_type: common::message::MsgType::PumpExpense,
-                content: regional_msg,
-            };
+        Box::pin(async move {
+            if let Some(regional_conn) = regional_admin_connection {
+                let regional_msg = RegionalAdminMessage::PumpExpense {
+                    pump_address: pump_address.clone(),
+                    expense: expense.clone(),
+                };
 
-            if let Some(self_addr) = &self.self_addr {
-                self_addr.do_send(send_msg);
+                let send_msg = SendToRegionalAdmin {
+                    msg_type: common::message::MsgType::PumpExpense,
+                    content: regional_msg,
+                };
+
+                match regional_conn.send(send_msg).await {
+                    Ok(payment_accepted) => {
+                        fuel_info!(
+                            "Received payment response for pump {}: accepted={}",
+                            pump_address,
+                            payment_accepted
+                        );
+
+                        // Send confirmation to originating pump
+                        if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
+                            let confirmation = ExpenseConfirmed {
+                                pump_id: my_id,
+                                state: payment_accepted,
+                            };
+                            pump_addr.do_send(confirmation);
+                        }
+
+                        payment_accepted
+                    }
+                    Err(e) => {
+                        error!("Failed to get response from Regional Admin: {}", e);
+
+                        // Send failure to originating pump
+                        if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
+                            let confirmation = ExpenseConfirmed {
+                                pump_id: my_id,
+                                state: false,
+                            };
+                            pump_addr.do_send(confirmation);
+                        }
+
+                        false
+                    }
+                }
+            } else {
+                error!(
+                    "No Regional Admin connection available for pump {}",
+                    pump_address
+                );
+
+                // Send failure to originating pump when no connection
+                if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
+                    let confirmation = ExpenseConfirmed {
+                        pump_id: my_id,
+                        state: false,
+                    };
+                    pump_addr.do_send(confirmation);
+                }
+
+                false
             }
-
-            fuel_info!(
-                "📤 Expense sent to Regional Admin: Company {}, Total ${}",
-                msg.company_id,
-                msg.total
-            );
-        } else {
-            error!("❌ No Regional Admin connection available");
-            self.connect_to_regional_admin();
-        }
-
-        if let Some(pump_addr) = self.addr_pumps.get(&msg.company_id) {
-            let confirmation = ExpenseConfirmed {
-                pump_id: self.get_my_id(),
-                state: self.mailbox_expenses_lider.len().is_multiple_of(2),
-            };
-            pump_addr.do_send(confirmation);
-        }
-
-        true
+        })
     }
 }
-
 /// Types of operations that can crash
 #[derive(Debug, Clone, Copy)]
 enum CrashableOperation {
@@ -1545,7 +1612,7 @@ impl Handler<StoreRegionalAdminConnection> for Pump {
         _ctx: &mut Self::Context,
     ) -> Self::Result {
         info!(
-            "💾 Storing Regional Admin connection for pump {}",
+            "Storing Regional Admin connection for pump {}",
             self.address
         );
         self.regional_admin_connection = Some(msg.connection);
@@ -1557,7 +1624,7 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
 
     fn handle(&mut self, _msg: ConnectToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
         info!(
-            "🔄 Retrying connection to Regional Admin for pump {}",
+            "Retrying connection to Regional Admin for pump {}",
             self.address
         );
         self.connect_to_regional_admin();
@@ -1565,7 +1632,7 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
 }
 
 impl Handler<SendToRegionalAdmin> for Pump {
-    type Result = ();
+    type Result = bool;
 
     fn handle(&mut self, msg: SendToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
         if let Some(regional_connection) = &self.regional_admin_connection {
@@ -1573,10 +1640,12 @@ impl Handler<SendToRegionalAdmin> for Pump {
                 msg_type: msg.msg_type,
                 content: msg.content,
             });
-            fuel_info!("📤 Message forwarded to Regional Admin connection");
+            fuel_info!("Message forwarded to Regional Admin connection");
+            true
         } else {
-            error!("❌ No Regional Admin connection available");
+            error!("No Regional Admin connection available");
             self.connect_to_regional_admin();
+            false
         }
     }
 }

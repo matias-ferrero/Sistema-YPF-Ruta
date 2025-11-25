@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize}; // If you need serialization
 
 use crate::pump::{Pump, PumpRegionalAdminConnection};
 use actix::prelude::*;
-use common::message::{Expense, MsgType};
+use common::message::MsgType;
 use regional_admin::connection_actor::RegionalAdminConnectionActor;
 
 // Message used to update a pump with the current map of pump addresses
@@ -96,8 +96,8 @@ pub struct StoreRegionalAdminConnection {
 #[rtype(result = "()")]
 pub struct ConnectToRegionalAdmin;
 
-#[derive(Message, Debug, Clone, Serialize, Deserialize)]
-#[rtype(result = "()")]
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "bool")] // Replace with the correct type if `CompanyPaymentProcessed` is defined elsewhere
 pub struct SendToRegionalAdmin {
     pub msg_type: MsgType,
     pub content: RegionalAdminMessage,
