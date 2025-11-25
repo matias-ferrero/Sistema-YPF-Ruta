@@ -5,21 +5,19 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
 ---
 ## Contenidos
 
-- [Integrantes](#Integrantes)
+- [Integrantes](#integrantes)
 - [Actores (y Entidades)](#actores-y-entidades)
-    - [Administrador de Empresa](#administrador-de-empresa)
-    - [Empresa Handler](#empresa-handler)
-    - [Administrador Regional](#administrador-regional)
-    - [Estación de Servicio](#estación-de-servicio)
-    - [Surtidor](#surtidor)
-    - [Terminal YPF](#terminal-ypf)
-    - [Tarjeta Ruta](#tarjeta-ruta)
-    - [Solicitud Carga](#solicitud-carga)
-    - [Gasto](#gasto)
-- [Casos de Interes](#casos-de-interes)
+    - [Administrador de Empresa](#administrador-de-empresa-companyadminactor)
+    - [Empresa Handler](#empresa-handler-companyhandler)
+    - [Administrador Regional](#administrador-regional-regionaladmin)
+    - [Surtidor](#surtidor-pump)
+    - [Tarjeta Ruta](#tarjeta-ruta-card)
+    - [Estructuras de Datos](#estructuras-de-datos)
+- [Casos de Interés](#casos-de-interés)
 - [Protocolo de Comunicación](#protocolo-de-comunicación)
-- [Diagramas de threads y procesos](#Diagramas-de-threads-y-procesos)
-- [Mejoras](#Mejoras)
+- [Mensajes Inter-Actor](#mensajes-inter-actor)
+- [Diagramas de threads y procesos](#diagramas-de-threads-y-procesos)
+- [Mejoras](#mejoras)
 
 ---
 ## Integrantes
@@ -45,193 +43,199 @@ YPF Ruta es un sistema que permite a las empresas centralizar el pago y el contr
 *Figura: Diagrama de entidades.*
 
 ---
-### Administrador de Empresa
+### Administrador de Empresa (CompanyAdminActor)
 **Finalidad:**
-Su rol es ser el intermediario entre nuestro sistema y la empresa. Este va establecer los límites de la tarjeta de cada trabajador, el límite total de la tarjeta de la empresa y el que va poder estar al tanto de sus cuentas.
+Intermediario entre el usuario administrador y el sistema. Permite establecer límites de tarjetas, cargar saldo, consultar gastos y el límite total de las tarjetas. Se comunica con el CompanyHandler vía TCP.
 
 **Estado Interno:**
 ```rust
-struct AdminEmpresa {
-    empresa_handler: Addr<EmpresaHandler>,
-    asociados: HashMap<u32, Addr<TarjetaRuta>> // id_tarjeta y su address
+struct CompanyAdminActor {
+    reader: Option<OwnedReadHalf>,
+    writer: Option<OwnedWriteHalf>,
+    company_id: u32,
+    sender: mpsc::UnboundedSender<String>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 ```
-**Mensajes (hacia EmpresaHandler):**
-- pedir_saldo_total() 
-- cargar_saldo(monto)
-- chequear_limite_tarjeta(id_tarjeta)
-- establecer_saldo_vehículo(id, monto)
-- visualizar_gastos()
+
+**Mensajes Manejados:**
+- `AskTotalBalance`: Solicita el saldo total de la empresa
+- `ChargeBalance { amount: u32 }`: Carga saldo en la cuenta de la empresa
+- `CheckLimit { card_id: String }`: Consulta el límite de una tarjeta específica
+- `EstablishCarBalance { card_id: String, amount: u32 }`: Establece el saldo de una tarjeta
+- `CheckExpenses { date: String }`: Consulta los gastos de una fecha específica
+- `TcpIncoming { msg_type: MsgType, payload: Value }`: Recibe respuestas del servidor vía TCP
 
 <img src="./docs/diagramas/FlujoAdministradorEmpresa.png">
 
 *Figura: Diagrama de flujo del Administrador de Empresa.*
 
-
 ---
-### Empresa Handler
+### Empresa Handler (CompanyHandler)
 **Finalidad:**
-Este es nuestra interfaz que va guardar la información de la empresa, tenemos datos en común con el administrador de la empresa como saldo_cuenta (que puede aumentar por el administrador o disminuir a fin de mes); y datos que solo nosotros podemos modificar como la queue. El nodo empresa va a recibir los gastos del admin regional de ypf, y a fin de mes se va descontar su saldo con respecto a los gastos. También, este actor reporta problemas con el límite de la empresa al AdminEmpresa. Luego, en un día aleatorio del mes se saldará la cuenta por si quedaron algunos gastos sin pagar.
+Gestiona la información de la empresa incluyendo saldo total, tarjetas asociadas y gastos históricos. Recibe gastos del Administrador Regional y a fin de mes se va descontar su saldo con respecto a los gastos. Responde a consultas del Administrador de Empresa. En en un día aleatorio del mes se saldará la cuenta por si quedaron algunos gastos sin pagar.
+
+**Arquitectura de Alta Disponibilidad:**
+Cada empresa cuenta con un CompanyHandler primario y un CompanyBackupHandler que actúa como réplica hot-standby. El estado se replica continuamente entre ambos para garantizar tolerancia a fallos.
 
 **Estado Interno:**
 ```rust
-struct EmpresaHandler {
-    nombre: String,
-    saldo_cuenta: f64, // min = 0
-    asociados: HashMap<u32, Addr<TarjetaRuta>>, // k: id_tarjeta, v: address
-    gastos: Queue<Gasto>,
-    admin_empresa: Addr<AdminEmpresa>
+struct CompanyHandler {
+    company_id: String,
+    reader: Option<OwnedReadHalf>,
+    writer: Option<OwnedWriteHalf>,
+    registry: Addr<RegistryActor>,
+    balance: u32,
+    cards: HashMap<u32, Card>, // Card { saldo_actual: u32, gastos_recientes: Vec<Gasto> }
 }
 ```
-**Mensajes (hacia AdminEmpresa):**
-- mandar_saldo_total()
-- avisar_de_correcta_carga_saldo()
-- mandar_saldo_tarjeta()
-- avisar_de_correcto_establecimiento_saldo()
-- enviar_gastos_historicos()
 
-**Mensajes (hacia AdminRegional):**
-- avisar_nuevo_handler(Address)
-- avisar_correcto_registro()
-
-**Mensaje (hacia TarjetaRuta):**
-- mandar_saldo_tarjeta()
-
+**Mensajes Manejados:**
+- `AskTotalBalance`: Devuelve el saldo total de la empresa
+- `ChargeBalance { amount: u32 }`: Incrementa el saldo de la empresa
+- `CheckLimit { card_id: String }`: Devuelve el límite/saldo de una tarjeta
+- `EstablishCarBalance { card_id: String, amount: u32 }`: Actualiza el saldo de una tarjeta
+- `CheckExpenses { date: String }`: Devuelve los gastos filtrados por fecha
+- `Disconnect`: Cierra la conexión y detiene el actor
 
 <img src="./docs/diagramas/FlujoInicializacionEmpresaHandler.png">
 
 *Figura: Diagrama de flujo del Empresa Handler.*
 
 ---
-### Administrador Regional
+### Administrador Regional (RegionalAdmin)
 **Finalidad:**
-El administrador regional recibe los gastos de las estaciones de servicios y se los manda a sus respectivos "nodo empresa", es decir a cada EmpresaHandler correspondiente (puede ser por chunks o de forma individual; para minimizar mensajes en la red, podría ser por chunks). La direccion de la empresa va a aparecer en el pago (la tarjeta tiene el address)
+Intermediario entre las estaciones de servicio y las empresas. El sistema implementa múltiples administradores regionales distribuidos para alta disponibilidad. Cada regional admin recibe gastos de los surtidores líderes y los reenvía a las empresas correspondientes. Mantiene conexiones TCP tanto con las estaciones como con las empresas.
+
+**Arquitectura Distribuida:**
+Las estaciones de servicio mantienen una lista priorizada de regional admins. En caso de falla de uno, automáticamente se realiza failover al otro regional admin disponible.
 
 **Estado Interno:**
 ```rust
-struct AdminRegional {
-    pagos_sin_procesar: Queue<Gasto>
+struct RegionalAdmin {
+    address: String,
+    id: u32,
+    pump_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>,
+    company_connections: HashMap<u32, Addr<RegionalAdminConnectionActor>>,
 }
 ```
 
-**Mensaje (hacia EmpresaHandler):**
-- mandar_empresa_pago()
-
-**Mensaje (hacia EstacionDeServicio):**
-- avisar_de_correcto_registro()
+**Mensajes Manejados:**
+- `PumpExpense { pump_address: String, expense: Expense, connection_actor: Option<Addr<...>> }`: Recibe un gasto de un surtidor y lo reenvía a la empresa correspondiente
+- `CompanyPaymentProcessed { gas_pump_address: String, expense: Expense }`: Recibe confirmación de pago procesado por la empresa
+- `StoreCompanyConnection { company_id: u32, connection: Addr<...> }`: Almacena la conexión a una empresa
 
 ---
-### Estación de Servicio
+### Surtidor (Pump)
 **Finalidad:**
-El rol de la estación de servicio es recibir pedidos de carga, chequear el saldo y en caso de cumplirse se le informará al administrador regional el respectivo gasto. Sin embargo, si la Estación se encuentra desconectada (sin wifi, por ejemplo), al no poder enviarle los gastos a AdminRegional los comenzará a bufferear.
-
-Lo detallamos de esta forma, como una entidad, para mejor entendimiento. No obstante, en el fondo una EstacionDeServicio sera representada como un Surtidor (Líder). 
+Atiende pedidos de carga de combustible de las tarjetas. Implementa el algoritmo Bully para elección de líder usando QUIC para comunicación rápida y confiable. El líder recibe y almacena los gastos de todos los surtidores de la estación. Puede simular caídas y recuperación.
 
 **Estado Interno:**
 ```rust
-struct EstacionDeServicio { // realmente es un Surtidor (Lider)
-    surtidores: Queue<Addr<Surtidor>>,
-    mailbox_solicitudes: Queue<SolicitudCarga>,
-    gastos_buffereados: Queue<Gasto>,
-    admin_regional: Addr<AdminRegional>
+struct Pump {
+    address: String,
+    pumps: HashMap<String, bool>, // puerto, activo
+    addr_pumps: HashMap<u32, Addr<Pump>>,
+    request_mailbox: VecDeque<RefuelRequest>,
+    mailbox_expenses_lider: VecDeque<Expense>,
+    buffered_expenses_pump: VecDeque<Expense>,
+    is_leader: bool,
+    leader_assigned: bool,
+    service_station_address: Option<Addr<Pump>>,
+    leader_addr: Option<Addr<Pump>>,
+    leader_port: Option<u32>,
+    listener_started: bool,
+    election: Option<LeaderElection>,
+    last_election: Option<Instant>,
+    self_addr: Option<Addr<Pump>>,
+    regional_admin_addr: String,
 }
 ```
-**Mensaje (hacia AdminRegional):**
-- mandar_a_admin_pago()
 
-**Mensajes (hacia Surtidor):**
-- avisar_de_correcto_registro()
+**Mensajes Manejados:**
+- `TcpFuelRequest { request: FuelRequestData, card_address: String }`: Procesa una solicitud de carga de combustible recibida vía TCP
+- `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto
+- `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully
+- `SetLeader { leader_port: u32 }`: Establece quién es el líder actual
+- `Coordinator { sender_port: u32 }`: Recibe notificación de nuevo coordinador
+- `GetLeaderInfo { requester_port: u32 }`: Devuelve el puerto del líder actual
+- `FindLeader { requester_port: u32 }`: Busca información del líder
+- `UpdatePumps { addr_pumps: HashMap<u32, Addr<Pump>> }`: Actualiza la lista de surtidores disponibles
+- `SetAddress { address: String }`: Configura la dirección del surtidor
+- `Start`: Inicia el listener TCP para recibir conexiones de tarjetas
+- `SetSelfAddr { addr: Addr<Pump> }`: Almacena su propia dirección
+- `ExpenseConfirmed { pump_id: usize, state: bool }`: Confirma que un gasto fue procesado
 
 ---
-### Surtidor
+### Tarjeta Ruta (Card)
 **Finalidad:**
-Sera la entidad encargada de satisfacer los pedidos de carga de los vehículos. Como tomamos la convención de la elección de un líder, será aquel líder quien vaya enviando los pedidos recibidos hacia el AdminRegional para aprobarlos. En su defecto, los Surtidores "comunes" solo se encargarán de satisfacer esos pedidos delegados. Y en caso de caerse de la red el lider, se convocará a una elección.
+Representa la tarjeta de un vehículo que solicita carga de combustible. Se conecta vía TCP a una estación de servicio (surtidor) para enviar solicitudes de carga y recibir confirmaciones.
 
 **Estado Interno:**
 ```rust
-struct Surtidor {
-    surtidores: Queue<Addr<Surtidor>>,
-    mailbox_solicitudes: Queue<SolicitudCarga>,
-    gastos_buffereados: Queue<Gasto>,
-    admin_regional: Addr<AdminRegional>
+struct Card {
+    company_id: u32,
+    card_id: u32,
+    gas_pump_address: String,
+    card_address: String,
+    fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
+    tcp_writer: Option<OwnedWriteHalf>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 ```
 
-**Mensaje (hacia EstacionDeServicio (Surtidor Lider)):**
-- registrar_pago(codigo_operacion, id_empresa, id_tarjeta, gasto, fecha) 
-
-**Mensaje (hacia otro Surtidor):**
-- seleccionar_estacion_de_servicio()
-
-**Mensaje (hacia TerminalYPF):**
-- avisar_de_disponibilidad()
-
----
-### Tarjeta Ruta
-**Finalidad:**
-Cada vehículo va a tener su tarjeta ruta, el cual su límite puede estar establecido por el administrador de la empresa o sin límite. Este limite va ser chequeado por EstacionDeServicio (Surtidor Lider) y en caso de no tener el saldo suficiente para hacer la transaccion se lo rechazará y no se registrará ese gasto. 
-
-**Estado Interno:**
-```rust
-struct TarjetaRuta {
-    id_tarjeta: u32,
-    id_empresa: u32,
-    empresa: Addr<EmpresaHandler>
-}
-```
-
-**Mensaje (hacia EmpresaHandler):**
-- iniciar_operacion()
-
-**Mensaje (hacia TerminalYPF):**
-- cargar_nafta(codigo_operacion, id_empresa, id_tarjeta, litros, limite) → gasto // puede ser negativo (no se pude efectivisar), o positivo (todo en orden)
+**Mensajes Manejados:**
+- `FuelRequest { data: FuelRequestData }`: Envía una solicitud de carga al surtidor vía TCP
+- `FuelComplete { success: bool }`: Recibe la confirmación de carga (exitosa o fallida)
 
 <img src="./docs/diagramas/FlujoVehiculo.png">
 
 *Figura: Diagrama del flujo Vehiculo.*
 
 ---
-### Terminal YPF
-**Finalidad:**
-Este actor cumplirá el rol de ser la interfaz para el cliente que quiera venir con su tarjeta y cargar nafta. Esta terminal se encargará de ir delegando los pedidos recibidos hacia los surtidores disponibles, para que los vayan procesando.
+### Estructuras de Datos
 
-**Estado Interno:**
+**FuelRequestData:**
+Datos de una solicitud de carga de combustible.
 ```rust
-struct TerminalYPF {
-    surtidores: Queue<Addr<Surtidor>>,
-    cliente_a_delegar: Queue<SolicitudCarga>
+struct FuelRequestData {
+    company_id: u32,
+    card_id: u32,
+    liters: u32,
 }
 ```
 
-**Mensaje (hacia Surtidor):**
-- procesar_pago(codigo_operacion, id_empresa, id_tarjeta, litros, limite, address_tarjeta)
-
----
-### Solicitud Carga
-Esta será una simple estructura (no actor) que nos ayudará a representar mejor un pedido de nafta de un cliente y éste viaje entre los distintos actores.
-
+**Expense (Gasto):**
+Representa un gasto registrado en el sistema.
 ```rust
-struct SolicitudCarga {
-    cod_operacion: enum,
-    id_tarjeta: u32,
-    id_empresa: u32,
-    litros: f64,
-    cliente: Addr<TarjetaRuta>
+struct Expense {
+    company_id: u32,
+    card_id: u32,
+    total: u32,
+    date: String,
 }
 ```
 
----
-### Gasto
-Esta será una simple estructura (no actor) que nos ayudará a representar mejor un Gasto para que sea almacenado en los datos históricos y en la información que viaje entre los distintos actores.
+**Card (en CompanyHandler):**
+Información de una tarjeta asociada a una empresa.
+```rust
+struct Card {
+    saldo_actual: u32,
+    gastos_recientes: Vec<Gasto>,
+}
+```
 
+**Gasto (en CompanyHandler):**
+Detalle de un gasto individual.
 ```rust
 struct Gasto {
-    id_tarjeta: u32,
-    id_empresa: u32,
-    total: f64,
-    fecha: Date
+    descripcion: String,
+    card_id: u32,
+    monto: u32,
+    timestamp: String,
 }
 ```
+
 <img src="./docs/diagramas/FlujoRegistroGasto.png">
 
 *Figura: Diagrama de Flujo Registro Gasto.*
@@ -244,83 +248,178 @@ struct Gasto {
 ---
 ## Casos de Interés
 
-A continuación se describen los comportamientos esperados y las medidas de tolerancia a fallos propuestas ante la caída momentánea de distintos nodos del sistema. Para cada caso se indica el efecto observable, las acciones automáticas esperadas y recomendaciones de diseño para minimizar la pérdida de servicio o datos.
+A continuación se describen los comportamientos implementados y las medidas de tolerancia a fallos ante la caída momentánea de distintos nodos del sistema.
 
-1. Tarjeta
-    - Comportamiento: si la tarjeta pierde conexión momentáneamente, no podrá iniciar la operación de carga hasta restaurarse la conectividad.
-    - Acción: la operación debe reintentarse automáticamente desde el cliente (tarjeta)
+1. **Tarjeta (Card)**
+    - **Comportamiento:** Si la tarjeta pierde conexión momentáneamente durante una operación, no podrá completar la carga hasta restaurarse la conectividad.
+    - **Acción:** La operación debe reintentarse desde el cliente (tarjeta). El actor Card maneja la conexión TCP con el surtidor y espera confirmación vía `FuelComplete`.
 
-2. TerminalYPF (single point of failure)
-    - Comportamiento: la indisponibilidad de esta TerminalYPF puede bloquear momentáneamente la entrada de nuevos pedidos de los clientes.
-    - Acción: la operación debe reintentarse automáticamente desde el cliente (tarjeta)
+2. **Surtidor (Pump)**
+    - **Comportamiento:** Cuando una tarjeta solicita carga, la solicitud se procesa directamente en el surtidor que recibe la conexión TCP. El surtidor reenvía el gasto al líder. Si el líder no responde, se detecta la falla.
+    - **Acción Implementada:** 
+        - Se implementan timeouts en la comunicación con el líder
+        - Al detectar falla del líder, cualquier surtidor puede disparar una elección usando QUIC
+        - Los gastos pendientes se mantienen en `buffered_expenses_pump` hasta que haya un nuevo líder
+        - Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente mediante `recover_pending_expenses()`
 
-3. Surtidor
-    - Comportamiento: cuando una tarjeta solicita cargar_nafta(), la solicitud se envía a la TerminalYPF quién delega ducho pedido a un surtidor. No obstante, si surtidor no puede satisfacer ese pedido, mediante un timeout o avisando que no puede, simplemente se delegará el pedido a otro surtidor.
-    - Acción: implementar timeouts de liveness en la TerminalYPF; al expirar, el coordinador local (TerminalYPF) pregunta a otros surtidores disponibles hasta encontrar uno libre y delegar la solicitud, transfiriendo el address de la tarjeta y el estado mínimo necesario.
+3. **Surtidor Líder (Estación de Servicio)**
+    - **Comportamiento - Caída del Líder:** 
+        - El líder puede simular caídas con 30% de probabilidad al procesar gastos (método `should_crash()`)
+        - Antes de detenerse, el líder difunde un mensaje de falla (`Election { sender_port: 0 }`) a todos los surtidores mediante `broadcast_leader_failure()` usando QUIC
+        - Los surtidores detectan la falla y disparan una elección usando el algoritmo Bully sobre QUIC
+        
+    - **Acción Implementada:**
+        - Elección de líder mediante algoritmo Bully implementado en `LeaderElection` usando QUIC
+        - QUIC proporciona entrega confiable con baja latencia
+        - El surtidor con mayor ID se convierte en el nuevo líder
+        - Los surtidores que tenían gastos pendientes los reenvían al nuevo líder
+        - Estado de elección incluye: `election_in_progress`, `leader_elected`, timeouts de 500ms (TIMEOUT constante)
+        - Mensajes de elección: `Election`, `OK`, `Coordinator` enviados por streams QUIC dedicados
+        - Una vez elegido, el nuevo líder comienza a recibir gastos en `mailbox_expenses_lider`
+        - Se evita spam de elecciones mediante debouncing temporal (`last_election`)
+        - QUIC multiplexing permite enviar múltiples mensajes de elección sin head-of-line blocking
 
-4. Estación de Servicio (Surtidor Líder)
-    - Comportamiento Caida: la caída del surtidor líder implica que otro surtidor debe asumir su rol para mantener la prestación del servicio en la estación.
-        - Acción: ejecutar un algoritmo de elección de líder (bully) para seleccionar un nuevo líder.
-    
-    - Comportamiento Desconexión: ante la desconexión del surtidor líder, los pagos recibidos en la estación se acumulan localmente (se aceptan y se marcan como pendientes). Al restablecerse la conectividad, la estación reenviará los pagos acumulados al Administrador Regional para su procesamiento.
-        - Acción:
-            - Encolar los pagos localmente 
-            - Al reconectar, reenviar los pagos en orden, confirmando recepción por parte del AdminRegional antes de eliminar del log local.
-            - El AdminRegional/EmpresaHandler debe procesar con comprobaciones idempotentes y deduplicación para evitar efectos por reintentos.
-            - Notificar a administradores y registrar eventos de reconciliación para auditoría.
-            - Mitigación de borde: en casos raros la acumulación y el procesamiento retrasado pueden provocar que, al aplicar los pagos en el EmpresaHandler, el saldo de la cuenta pase a negativo. Dado que es un escenario poco probable y de bajo riesgo, se define en el contrato que ciertos pagos retrasados podrán generar un saldo negativo temporal únicamente en este caso. 
+4. **Administrador Regional (RegionalAdmin)**
+    - **Comportamiento:** El sistema implementa múltiples administradores regionales distribuidos. Si un regional admin deja de estar disponible, las estaciones automáticamente failover al siguiente regional admin disponible en su lista.
+    - **Acción Implementada:** 
+        - Cada estación mantiene lista de regional admins
+        - Ante fallo, cambio automático al siguiente regional admin disponible
+        - Reenvío automático de gastos buffereados una vez conectado al nuevo regional
 
-5. Administrador Regional
-    - Comportamiento: si un administrador regional deja de estar disponible, las estaciones o surtidores deben reenrutar los reportes de pago a otro administrador regional.
-    - Acción: mantener una lista ordenada (o categorizada por proximidad) de administradores regionales; ante fallo, seleccionar el siguiente en la lista e intentar entrega. Al mismo tiempo, encolar mensajes localmente hasta confirmación de recepción.
-    - Definir en etapa de implementacion criterios de ordenamiento.
+5. **Empresa Handler (CompanyHandler)**
+    - **Comportamiento:** Réplica de respaldo (hot standby) con replicación de estado (balance, cards, gastos). 
+    - **Acción:** Mientras el primario está activo, los mensajes entrantes se encolan en el handler principal; ante fallo, se promueve la réplica y reencamina la cola.
 
-6. Empresa Handler (single point of failure)
-    - Comportamiento: la indisponibilidad del EmpresaHandler puede bloquear la contabilización y el descuento de gastos; por su rol concentrador, se considera un punto crítico.
-    - Alternativa a definir en implementacion: desplegar siempre una réplica de respaldo (hot standby) que reciba replicación de estado (saldo_cuenta, cola de gastos, asociados). Mientras el primario está activo, los mensajes entrantes se encolan en el handler principal; ante fallo, promover la réplica y reencaminar la cola.
-
-7. Administrador de la empresa
-    - Comportamiento: siendo un actor externo al núcleo de procesamiento, su indisponibilidad no nos incumbe
-    - Acción: operaciones administrativas deben poder reintentarse y registrarse para posterior reconciliación cuando el administrador vuelva a estar disponible.
+6. **Administrador de Empresa (CompanyAdminActor)**
+    - **Comportamiento:** Actor cliente que permite al administrador interactuar con el sistema. Su indisponibilidad no afecta el procesamiento de gastos.
+    - **Acción:** Las operaciones administrativas se pueden reintentar cuando el administrador vuelva a estar disponible. El actor gestiona timeouts y reconexiones de forma automática. Se conecta automáticamente al handler activo (primario o backup promocionado).
 
 ---
 ## Protocolo de Comunicación
-Cada actor:
-- Tiene una dirección (Addr< T>) que permite enviarle mensajes.
-- Procesa un mensaje a la vez, asegurando exclusión mutua implícita. (Mail box)
-- Puede enviar mensajes a otros actores usando sus direcciones.
-- Se comunican de manera asíncrona (no bloqueante).
-- Comunicación via TCP para nodos distribuidos (por ej: entre estaciones/regionales), salvo los surtidores que será UDP (para la elección de bully y demás)
 
-**Observación:**
-Estamos investigando crates que implementen el protocolo QUIC para lograr un buen trade off entre performance y la Reliability de los paquetes en la red. Además, que no se establezca una conexión entre Surtidores nos hará la implementación un poco más elegante ya que si utilizaramos TCP aquí, todos los Surtidores deberían estar conectados entre sí (lo cual pensamos que no es lo más escalable).
-| **Mensaje** | **Emisor** | **Receptor** | **Protocolo** | **Payload** | **Propósito** |
-| :-- | :-- | :-- | :-- | :-- | :-- |
-| **pedir_saldo_total** | <span style="color:gray">AdminEmpresa</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(u32) Longitud`, `(enum) Código` | Solicita el saldo total disponible de la empresa. |
-| **cargar_saldo** | <span style="color:gray">AdminEmpresa</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(f64) Monto` | Instruye a la empresa a cargar un monto específico en su cuenta. |
-| **chequear_limite_tarjeta** | <span style="color:gray">AdminEmpresa</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(u32) Id_tarjeta` | Solicita verificar el límite asignado a una tarjeta. |
-| **establecer_saldo_vehiculo** | <span style="color:gray">AdminEmpresa</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(u32) Id_tarjeta`, `(f64) Monto` | Define o actualiza el saldo disponible de un vehículo. |
-| **visualizar_gastos** | <span style="color:gray">AdminEmpresa</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(Date) Fecha` | Solicita el histórico de gastos de la empresa de un mes especificado. |
-| **solicitar_servicio** | <span style="color:gray">AdminEmpresa</span> | Acceptor (Servidor Central) | TCP | `TcpStream::connect()` | Inicia la conexión TCP con el servidor central. |
-| **mandar_saldo_total** | <span style="color:red">EmpresaHandler</span> | <span style="color:gray">AdminEmpresa</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(f64) Saldo` | Devuelve al administrador el saldo total actual de la empresa. |
-| **mandar_saldo_tarjeta** | <span style="color:red">EmpresaHandler</span> | <span style="color:gray">AdminEmpresa</span> | TCP | `(u32) Longitud`, `(enum) Código`, `(u32) Id_tarjeta`, `(f64) Saldo` | Envía al administrador el saldo actual de una tarjeta. |
-| **avisar_de_correcta_carga_saldo** | <span style="color:red">EmpresaHandler</span> | <span style="color:gray">AdminEmpresa</span> | TCP | `(enum) Código` | Confirma que la carga de saldo fue procesada correctamente. |
-| **avisar_de_correcto_establecimiento_saldo** | <span style="color:red">EmpresaHandler</span> | <span style="color:gray">AdminEmpresa</span> | TCP | `(enum) Código`, `(u32) Id_tarjeta` | Confirma que el saldo de la tarjeta fue actualizado correctamente. |
-| **enviar_gastos_historicos** | <span style="color:red">EmpresaHandler</span> | <span style="color:gray">AdminEmpresa</span> | TCP | `(u32) Longitud`, `(enum) Código`, `Queue<Gasto>` | Devuelve al administrador el listado de gastos históricos. |
-| **avisar_correcto_registro** | <span style="color:red">EmpresaHandler</span> | <span style="color:purple">AdminRegional</span> | TCP | `(enum) Código`, `(string) Address` | Notifica que el registro de la empresa fue exitoso. |
-| **avisar_nuevo_handler** | <span style="color:red">EmpresaHandler</span> | <span style="color:purple">AdminRegional</span> | TCP | `(u32) Longitud`, `(string) Address` | Informa al administrador regional la dirección del nuevo *handler* de una empresa. |
-| **mandar_saldo_tarjeta** | <span style="color:red">EmpresaHandler</span> | <span style="color:orange">TarjetaRuta</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_tarjeta`, `(f64) Saldo` | Informa a la tarjeta su saldo disponible. |
-| **mandar_empresa_pago** | <span style="color:purple">AdminRegional</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_empresa`, `(u32) Id_tarjeta`, `(f64) Gasto`, `(Date) Fecha` | Envía un pago procesado hacia la empresa correspondiente. |
-| **avisar_de_correcto_registro** | <span style="color:purple">AdminRegional</span> | <span style="color:green">EstacionDeServicio</span> | TCP | `(enum) Código`, `(string) Address` | Confirma que la estación de servicio fue registrada correctamente. |
-| **mandar_a_admin_pago** | <span style="color:green">EstacionDeServicio</span> | <span style="color:purple">AdminRegional</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_empresa`, `(u32) Id_tarjeta`, `(f64) Gasto`, `(Date) Fecha` | Reporta los pagos acumulados al administrador regional. |
-| **procesar_pago** | <span style="color:green">EstacionDeServicio</span> | <span style="color:blue">Surtidor</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) id_empresa`, `(u32) id_tarjeta`, `(f64) litros`, `(f64) limite`, `(string) Address` | Le asigna a un surtidor un cliente para atender. |
-| **avisar_de_correcto_registro** | <span style="color:green">EstacionDeServicio</span> | <span style="color:blue">Surtidor</span> | UDP | `(enum) Código`, `(u32) Longitud` | Confirma al surtidor que su registro en la estación fue exitoso. Puede retornar dos códigos distintos según el estado de la EstacionDeServicio (conectado o desconectado) |
-| **registrar_pago** | <span style="color:blue">Surtidor</span> | <span style="color:green">EstacionDeServicio (Líder)</span> | UDP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_empresa`, `(u32) Id_tarjeta`, `(f64) Gasto`, `(Date) Fecha` | Registra un gasto local en la estación de servicio (surtidor líder). |
-| **seleccionar_estacion_de_servicio** | <span style="color:blue">Surtidor</span> | <span style="color:blue">Surtidor</span> | UDP | `(enum) Código`, `(u32) Longitud` | Coordina la elección de un nuevo líder entre surtidores. |
-| **avisar_de_disponibilidad** | <span style="color:blue">Surtidor</span> | <span style="color:black">TerminalYPF</span> | UDP | `(enum) Código`, `(u32) Longitud`| El Surtidor le responderá a la terminal si puede (o no) encargarse de un pedido en ese instante. |
-| **devolver_gasto** | <span style="color:blue">Surtidor</span> | <span style="color:orange">TarjetaRuta</span> | UDP | `(enum) Código`, `(u32) Longitud`,`(f64) Gasto`| Returnará el gasto realizado hacia la tarjeta cliente. |
-| **iniciar_operacion** | <span style="color:orange">TarjetaRuta</span> | <span style="color:red">EmpresaHandler</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_tarjeta` | Inicia una solicitud de validación de carga. |
-| **cargar_nafta** | <span style="color:orange">TarjetaRuta</span> | <span style="color:black">TerminalYPF</span> | TCP | `(enum) Código`, `(u32) Longitud`, `(u32) Id_empresa`, `(u32) Id_tarjeta`, `(f64) Litros`, `(f64) Límite` | Solicita la carga de combustible; puede ser aceptada o rechazada. |
+El sistema utiliza el patrón de actores de Actix para comunicación entre componentes. Cada actor:
+- Tiene una dirección (`Addr<T>`) que permite enviarle mensajes
+- Procesa un mensaje a la vez, asegurando exclusión mutua implícita (mailbox)
+- Se comunica de manera asíncrona (no bloqueante)
+
+### Protocolos de Red Implementados
+
+**TCP (Transmission Control Protocol):**
+- Utilizado para comunicaciones críticas que requieren confiabilidad
+- Conexiones entre: Card ↔ Pump, CompanyAdminActor ↔ CompanyHandler, RegionalAdmin ↔ Pump (líder), RegionalAdmin ↔ CompanyHandler
+- Implementado en `TCPProtocol` (`common/src/tcp_protocol.rs`)
+- También usado para replicación de estado entre CompanyHandler primario y backup
+
+**QUIC (Quick UDP Internet Connections):**
+- Utilizado para mensajes de elección de líder (algoritmo Bully)
+- Comunicación entre surtidores para coordinación: mensajes `Election`, `OK`, `Coordinator`
+- Implementado en `LeaderElection` (`common/src/leader_election.rs`)
+- Direcciones de control: `127.0.0.1:<port>` donde port es el ID del surtidor
+- **Ventajas sobre UDP:**
+  - Conexiones multiplexadas sin bloqueo mutuo (head-of-line blocking)
+  - Handshake más rápido
+  - Mejor manejo de pérdida de paquetes y retransmisión
+
+### Formato de Mensajes TCP
+
+Cada mensaje TCP sigue este formato:
+1. **1 byte**: Código de operación (`MsgType` enum serializado como u8)
+2. **4 bytes**: Longitud del payload (big-endian u32)
+3. **N bytes**: Payload serializado como JSON (serde_json)
+
+**Tipos de mensaje (MsgType):**
+- `FuelRequest` (0): Solicitud de carga de combustible
+- `FuelComplete` (1): Confirmación de carga completada
+- `PumpExpense` (2): Gasto enviado desde surtidor al regional
+- `PaymentProcessed` (3): Confirmación de pago procesado
+- `AskTotalBalance` (10): Consultar saldo total
+- `ChargeBalance` (11): Cargar saldo
+- `CheckLimit` (12): Consultar límite de tarjeta
+- `EstablishCarBalance` (13): Establecer saldo de tarjeta
+- `CheckExpenses` (14): Consultar gastos
+
+### Formato de Mensajes QUIC (Elección de Líder)
+
+Los mensajes de elección se envían a través de streams QUIC bidireccionales:
+
+**Estructura del mensaje:**
+1. **1 byte**: Tipo de mensaje (Election = 0x45, OK = 0x4F, Coordinator = 0x43)
+2. **8 bytes**: ID del emisor (u64 en little-endian)
+3. **8 bytes**: Timestamp del mensaje (u64 en little-endian)
+4. **Payload opcional**: Datos adicionales según tipo de mensaje
+
+**Características del protocolo QUIC en elección:**
+- **Stream por tipo:** Cada tipo de mensaje usa un stream dedicado para evitar bloqueos
+- **Confirmación automática:** QUIC proporciona ACKs a nivel de protocolo
+- **Timeout optimizado:** 500ms configurado en `LeaderElection::TIMEOUT` (reducido de 1s gracias a menor latencia)
+- **Retransmisión selectiva:** Solo se retransmiten paquetes perdidos, no todo el stream
+- **Encriptación TLS 1.3:** Todos los mensajes encriptados por defecto
+- **0-RTT en reconexiones:** Envío instantáneo de mensajes en elecciones subsecuentes
+
+### Serialización
+
+- **TCP**: JSON mediante `serde_json` para mensajes de datos (requests, responses, expenses)
+- **QUIC**: Formato binario personalizado para máxima eficiencia en mensajes de elección
+  - Header de 1 byte + IDs de 8 bytes + timestamp de 8 bytes
+  - Encriptación TLS 1.3 transparente a nivel de protocolo
+- Las estructuras de datos implementan `Serialize` y `Deserialize` de Serde
+
+### Ciclo de Vida de Conexiones
+
+**TCP:**
+- Conexiones persistentes mantenidas durante toda la sesión
+- Cada conexión manejada por un actor dedicado (`RegionalAdminConnectionActor` para regional admin)
+- Handshake inicial: `"COMPANY <id>\n"` o `"REGIONAL <id>\n"`
+- Lectura/escritura asíncrona mediante `OwnedReadHalf` y `OwnedWriteHalf`
+- Tareas de lectura en background usando `tokio::spawn`
+- Cancelación limpia mediante `CancellationToken` en `Card`
+
+**QUIC:**
+- Conexión establecida con handshake rápido
+- Endpoint único por surtidor para recibir mensajes de elección
+- Binding a dirección de control basada en ID del surtidor
+- Multiplexación de streams para diferentes tipos de mensajes de elección
+- Cierre graceful de conexión con notificación a peers
+
+### Descubrimiento y Conexión
+
+1. **Tarjetas → Surtidores:** Las tarjetas se conectan a una dirección de estación de servicio conocida
+
+2. **Surtidores → Regional Admin:** Los surtidores conocen la dirección del administrador regional (pasada en la inicialización via `regional_admin_addr`)
+
+3. **Admin Empresa → CompanyHandler:** Se conecta al servidor central en `COMPANY_LEADER_PORT`
+
+4. **Regional Admin → CompanyHandler:** Se conecta al servidor central en `COMPANY_LEADER_PORT` y realiza handshake
+
+5. **Surtidores entre sí:** Se conocen mutuamente mediante `UpdatePumps` que distribuye el `HashMap<u32, Addr<Pump>>`
+
+---
+## Mensajes Inter-Actor
+
+Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención: **se usa el nombre del mensaje del actor receptor**.
+
+| **Emisor** | **Receptor** | **Mensaje Receptor** | **Protocolo** | **Descripción** |
+|:-----------|:-------------|:---------------------|:--------------|:----------------|
+| **Card** | **Pump** | `TcpFuelRequest { request: FuelRequestData, card_address: String }` | TCP | Solicita carga de combustible con litros especificados |
+| **Pump** | **Card** | `FuelComplete { success: bool }` | TCP | Confirma si la carga fue exitosa o falló |
+| **Pump** | **Pump (líder)** | `Expense { company_id, card_id, total, date }` | Actix | Surtidor envía gasto al líder para registro |
+| **Pump** | **Pump** | `Election { sender_port: u32 }` | QUIC | Inicia proceso de elección de líder (Bully) |
+| **Pump** | **Pump** | `SetLeader { leader_port: u32 }` | Actix | Notifica el nuevo líder elegido |
+| **Pump** | **Pump** | `Coordinator { sender_port: u32 }` | Actix | Anuncia que el emisor es el nuevo coordinador |
+| **Pump** | **Pump** | `UpdatePumps { addr_pumps: HashMap<...> }` | Actix | Actualiza la lista de surtidores disponibles |
+| **Pump** | **Pump** | `ExpenseConfirmed { pump_id, state }` | Actix | Confirma que un gasto fue procesado por el líder |
+| **Pump (líder)** | **RegionalAdmin** | `PumpExpense { pump_address, expense, connection_actor }` | TCP | Reporta gasto al administrador regional |
+| **RegionalAdmin** | **CompanyHandler** | `PumpExpense { pump_address, expense }` | TCP (via SendToClient) | Reenvía gasto a la empresa correspondiente |
+| **CompanyHandler** | **RegionalAdmin** | `PaymentProcessed { pump_address, expense }` | TCP (via SendToClient) | Confirma que el pago fue procesado |
+| **RegionalAdmin** | **Pump** | `CompanyPaymentProcessed { gas_pump_address, expense }` | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor |
+| **CompanyAdminActor** | **CompanyHandler** | `AskTotalBalance` | TCP | Solicita saldo total de la empresa |
+| **CompanyAdminActor** | **CompanyHandler** | `ChargeBalance { amount: u32 }` | TCP | Carga saldo en la cuenta de la empresa |
+| **CompanyAdminActor** | **CompanyHandler** | `CheckLimit { card_id: String }` | TCP | Consulta límite de una tarjeta |
+| **CompanyAdminActor** | **CompanyHandler** | `EstablishCarBalance { card_id, amount }` | TCP | Establece saldo de una tarjeta |
+| **CompanyAdminActor** | **CompanyHandler** | `CheckExpenses { date: String }` | TCP | Consulta gastos de una fecha |
+| **CompanyHandler** | **CompanyAdminActor** | `TcpIncoming { msg_type, payload }` | TCP | Responde con datos solicitados (saldo, límites, gastos) |
+| **Server** | **CompanyHandler** | (spawn) | TCP | Crea nuevo CompanyHandler al aceptar conexión |
+| **CompanyHandler** | **RegistryActor** | `RegisterCompany { company_id, addr }` | Actix | Registra la empresa en el registro central |
 
 --- 
 # Diagramas de threads y procesos
@@ -339,12 +438,72 @@ En esta sección se muestran los diagramas que ilustran la organización de hilo
 
 ---
 # Mejoras
-Evitar saturar la red y las colas con mensajes individuales por cada pago.
-Reducir overhead de conexión/handshake y número de operaciones de I/O.
 
-Propuesta (básica):
-Agrupar pagos en bloques (chunks) antes de enviarlos desde Estación de servicios al Administrador Regional  y hacia el EmpresaHandler.
+## Posibles mejoras de esta implementación
 
-<img src="./docs/diagramas/mejoras.png">
+A continuación se detallan mejoras potenciales que podrían implementarse para optimizar el rendimiento, escalabilidad y robustez del sistema:
 
-*Figura: Diagrama del flujo de gastos con chunks.*
+### **Procesamiento en Chunks de Gastos**
+- **Problema actual:** Los gastos se envían individualmente desde la Estación de Servicio al Administrador Regional, generando múltiples operaciones de I/O y overhead de red.
+- **Mejora propuesta:** Agrupar pagos en bloques (chunks) antes de enviarlos, reduciendo el número de mensajes y optimizando el ancho de banda.
+- **Beneficios:** Menor saturación de red, reducción de overhead de conexión/handshake, mejor throughput.
+
+---
+
+## Mejoras frente al diseño original
+
+Esta sección detalla los cambios implementados respecto al diseño original propuesto, explicando las razones y beneficios de cada modificación:
+
+### 1. **Simplificación de la Arquitectura de Actores**
+
+**Diseño Original:**
+- Existían actores separados para `TerminalYPF` y `EstacionDeServicio`
+- La `TerminalYPF` delegaba pedidos a surtidores disponibles
+- La `EstacionDeServicio` era representada como un `Surtidor (Líder)`
+
+**Implementación Actual:**
+- Se eliminó el actor `TerminalYPF` como entidad separada
+- Los surtidores manejan directamente las solicitudes de carga a través del líder
+- El surtidor líder asume las responsabilidades de coordinación que tenía la terminal
+
+**Razones del cambio:**
+- `TerminalYPF` implicaba un *Single Point Of Failure*.
+- Eliminación de un nivel innecesario de indirección
+- Reducción de complejidad en el flujo de mensajes
+- Menor overhead de comunicación entre actores
+
+### 2. **Modelo de Registro Centralizado**
+
+**Diseño Original:**
+- No se especificaba claramente un mecanismo de registro centralizado
+- Cada actor mantenía referencias directas a otros actores
+
+**Implementación Actual:**
+- `RegistryActor` centralizado que mantiene mapeos de:
+  - `company_id` → `CompanyHandler address` (primario y backup)
+  - `regional_admin_id` → `RegionalAdmin address`
+  - `pump_id` → `Pump address`
+- Todos los actores se registran al inicializarse
+- Soporte para múltiples handlers por empresa (primario/backup)
+- Actualización dinámica ante promoción de backups
+
+**Razones del cambio:**
+- Necesidad de descubrimiento dinámico de actores
+- Facilitar tolerancia a fallos y recuperación
+- Simplificar el enrutamiento de mensajes
+
+### 3. **Manejo de Gastos y Buffering**
+
+**Diseño Original:**
+- Buffering local en `EstacionDeServicio` cuando está desconectada
+- Envío individual de gastos al `AdminRegional`
+
+**Implementación Actual:**
+- Cada `Pump` (surtidor) mantiene buffer local de gastos
+- El líder consolida y envía gastos al `RegionalAdmin`
+- `RegionalAdmin` buffera gastos si un `CompanyHandler` está caído
+
+**Razones del cambio:**
+- Mayor resiliencia ante fallos de red
+- Prevenir pérdida de datos de transacciones
+- Mejor distribución de responsabilidades
