@@ -17,9 +17,11 @@ use common::{
 
 use quinn::{Endpoint, RecvStream, ServerConfig};
 use rand::Rng;
+use rand::rngs::SmallRng;
 use rustls::{Certificate, PrivateKey};
 
-use log::error;
+use actix::AsyncContext;
+use log::error; // Import AsyncContext to use run_later
 
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
@@ -27,6 +29,7 @@ use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
 
+#[allow(dead_code)]
 pub struct Pump {
     pub address: String,
     pub pumps: HashMap<String, bool>, // puerto, activo
@@ -43,7 +46,7 @@ pub struct Pump {
     pub election: Option<LeaderElection>,
     pub last_election: Option<Instant>,
     pub self_addr: Option<Addr<Pump>>,
-    //TODO admin regional
+    regional_admin_addr: String,
 }
 
 impl Actor for Pump {
@@ -55,6 +58,7 @@ impl Pump {
         pumps: HashMap<String, bool>,
         _leader_assigned: bool,
         _leader_addr: Option<Addr<Pump>>,
+        regional_admin_addr: String,
     ) -> Self {
         Self {
             address: String::new(),
@@ -72,6 +76,7 @@ impl Pump {
             listener_started: false,
             election: None,
             last_election: None,
+            regional_admin_addr,
         }
     }
 
@@ -86,14 +91,7 @@ impl Pump {
         // Ignore if the sender port is greater than or equal to my port
         msg.sender_port >= my_port
     }
-    /// Returns the unique identifier (ID) of the pump based on its address.
-    pub fn get_my_id(&self) -> u32 {
-        self.address
-            .rsplit(':')
-            .next()
-            .and_then(|p| p.parse::<u32>().ok())
-            .unwrap_or(0)
-    }
+
     pub fn get_port(&self) -> u32 {
         self.address
             .rsplit(':')
@@ -270,12 +268,14 @@ impl Pump {
         leader_assigned: bool,
         leader_handle: Option<Addr<Pump>>,
         bind_addr: String,
+        regional_admin_addr: String,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
                 HashMap::new(),
-                leader_assigned.clone(),
-                leader_handle.clone(),
+                leader_assigned,
+                leader_handle,
+                regional_admin_addr.clone(),
             );
 
             pump.address = bind_addr.clone();
@@ -396,7 +396,7 @@ impl Pump {
         let expense = common::message::Expense {
             company_id: request.company_id,
             card_id: request.card_id,
-            total: (request.liters as f64) * PRICEPERLITER,
+            total: request.liters * PRICEPERLITER,
             date: "2025-11-21".to_string(),
         };
 
@@ -442,7 +442,7 @@ impl Pump {
                 proto,
                 card_addr_str,
                 leader_opt,
-                self.leader_port.clone(),
+                self.leader_port,
                 self.election.as_ref(),
             )
             .await
@@ -458,6 +458,14 @@ impl Pump {
             }
         }
         Ok(())
+    }
+
+    #[allow(dead_code)]
+    async fn send_message_to_lider(pump: Addr<Pump>, msg: Expense) -> Result<bool, String> {
+        match pump.send(msg).await {
+            Ok(ack) => Ok(ack),
+            Err(e) => Err(format!("Failed to send message to pump: {}", e)),
+        }
     }
 
     pub async fn receive_fuelrequest(
@@ -552,14 +560,14 @@ impl Pump {
                 match evt {
                     LeaderEvent::Coordinator(id) => {
                         for (_port, addr) in addrs.iter() {
-                            let _ = addr.do_send(SetLeader {
+                            addr.do_send(SetLeader {
                                 leader_port: id as u32,
                             });
                         }
                     }
                     LeaderEvent::Election(id) => {
                         for (_port, addr) in addrs.iter() {
-                            let _ = addr.do_send(Election {
+                            addr.do_send(Election {
                                 sender_port: id as u32,
                             });
                         }
@@ -573,47 +581,71 @@ impl Pump {
     fn simulate_crash(&mut self) {
         crash_info!("PUMP {} SIMULATING CRASH - resetting state", self.address);
 
-        // Broadcast leader failure if this pump was the leader
         if self.is_leader {
             self.broadcast_leader_failure();
         }
 
-        // Reset all leadership state
+        // Reset state...
         self.is_leader = false;
         self.leader_assigned = false;
         self.leader_port = None;
         self.leader_addr = None;
 
-        // Stop election system
         if let Some(election) = &self.election {
             election.stop();
         }
         self.election = None;
 
-        // Clear any pending expenses that might be lost in crash
         let lost_expenses = self.buffered_expenses_pump.len();
         if lost_expenses > 0 {
             crash_info!("Lost {} pending expenses in crash", lost_expenses);
             self.buffered_expenses_pump.clear();
         }
 
-        crash_info!("Pump {} crash complete - system offline", self.address);
-
-        // Schedule recovery after random delay (simulate restart)
         self.schedule_crash_recovery();
     }
 
-    /// Schedule recovery from crash
+    /// Schedule recovery from cras
     fn schedule_crash_recovery(&mut self) {
         if let Some(self_addr) = self.self_addr.clone() {
-            let recovery_delay = rand::rng().random_range(2000..5000);
+            // Fixed 3-second recovery delay
+            let recovery_delay = 3000;
+
             crash_info!("Scheduling recovery in {}ms", recovery_delay);
 
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(recovery_delay)).await;
-
-                // Send recovery message to self
                 let _ = self_addr.send(CrashRecovery).await;
+            });
+        }
+    }
+
+    /// Reset leader state when leader failure is detected
+    fn reset_leader_state(&mut self) {
+        self.leader_assigned = false;
+        self.leader_addr = None;
+        self.leader_port = None;
+        self.is_leader = false;
+        self.election = None;
+    }
+
+    /// Get this pump's ID for comparison in Bully algorithm
+    fn get_my_id(&self) -> usize {
+        self.address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(0) as usize
+    }
+
+    #[allow(dead_code)]
+    fn start_expense_timeout(&mut self, ctx: &mut Context<Self>) {
+        if !self.buffered_expenses_pump.is_empty() {
+            ctx.run_later(Duration::from_secs(5), |act, _ctx| {
+                if !act.buffered_expenses_pump.is_empty() {
+                    fuel_info!("Expense timeout - clearing pending expense");
+                    act.buffered_expenses_pump.clear();
+                }
             });
         }
     }
@@ -1062,7 +1094,7 @@ impl Handler<TcpFuelRequest> for Pump {
                     {
                         election_info!("Leader unavailable! Pump {} triggering election", my_port);
                         for (_port, addr) in addr_pumps.iter() {
-                            let _ = addr.do_send(Election {
+                            addr.do_send(Election {
                                 sender_port: 0, // Special value indicating leader failure
                             });
                         }
@@ -1143,11 +1175,11 @@ impl Handler<SetLeader> for Pump {
             return;
         }
 
-        if let Some(current_port) = self.leader_port {
-            if current_port == msg.leader_port {
-                election_debug!("Same leader {} being set again, ignoring", msg.leader_port);
-                return;
-            }
+        if let Some(current_port) = self.leader_port
+            && current_port == msg.leader_port
+        {
+            election_debug!("Same leader {} being set again, ignoring", msg.leader_port);
+            return;
         }
 
         leader_info!(
@@ -1284,32 +1316,26 @@ impl Handler<Expense> for Pump {
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
         if self.should_crash_for_operation(CrashableOperation::ExpenseForwarding) {
-            crash_info!(" CRASH while handling expense ${}", msg.total);
+            crash_info!("CRASH while handling expense ${}", msg.total);
             self.simulate_crash();
             return false;
         }
 
         if self.is_leader {
             if self.should_crash_for_operation(CrashableOperation::LeaderProcessing) {
-                crash_info!(" LEADER CRASH while processing expense ${}", msg.total);
+                crash_info!("LEADER CRASH while processing expense ${}", msg.total);
                 self.simulate_crash();
                 return false;
             }
 
-            fuel_info!(
-                " Leader {} processing expense: ${}",
-                self.address,
-                msg.total
-            );
+            fuel_info!("Leader {} processing expense: ${}", self.address, msg.total);
             self.mailbox_expenses_lider.push_back(msg.clone());
             return true;
         } else {
-            // Forward to leader via QUIC with crash possibility
             if let Some(leader_port) = self.leader_port {
                 let leader_address = format!("127.0.0.1:{}", leader_port);
                 let msg_clone = msg.clone();
 
-                // In your handler method:
                 let should_crash = {
                     let mut rng = rand::rng();
                     rng.random_bool(0.08)
@@ -1319,7 +1345,7 @@ impl Handler<Expense> for Pump {
                     let pump_msg = PumpMessage::Expense(msg_clone);
 
                     if should_crash {
-                        error!(" CRASH during QUIC send to {}", leader_address);
+                        error!("CRASH during QUIC send to {}", leader_address);
                         return;
                     }
 
@@ -1328,14 +1354,14 @@ impl Handler<Expense> for Pump {
                             fuel_info!("Expense forwarded to leader via QUIC");
                         }
                         Err(e) => {
-                            error!(" Failed to send expense via QUIC: {}", e);
+                            error!("Failed to send expense via QUIC: {}", e);
                         }
                     }
                 });
-                return true;
+                true
             } else {
-                error!(" No leader to forward expense to");
-                return false;
+                error!("No leader to forward expense to");
+                false
             }
         }
     }
@@ -1403,6 +1429,14 @@ impl Handler<RandomCrashTrigger> for Pump {
         if self.should_crash() {
             crash_info!("🎯 RANDOM CRASH TRIGGERED for pump {}", self.address);
             self.simulate_crash();
+        }
+
+        for pump_addr in self.addr_pumps.values() {
+            let confirmation = ExpenseConfirmed {
+                pump_id: self.get_my_id(),
+                state: self.mailbox_expenses_lider.len() % 2 == 0,
+            };
+            pump_addr.do_send(confirmation);
         }
     }
 }

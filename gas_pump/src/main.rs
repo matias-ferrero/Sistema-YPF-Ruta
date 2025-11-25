@@ -1,6 +1,8 @@
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
-use common::constants::{ADDRESS_PUMP_BASE, PUMP_BASE_PORT};
+use common::constants::{
+    ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
+};
 use common::message::Start;
 use log::{debug, error, info};
 use std::time::Duration;
@@ -43,11 +45,17 @@ async fn main() {
     for i in 0..amount {
         let port = PUMP_BASE_PORT + i;
         let bind_addr = format!("{}{}", ADDRESS_PUMP_BASE, port);
+        let regional_admin_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT);
 
         pump_ports.insert(port, true);
 
-        let pump =
-            Pump::spawn_with_setup(leader_assigned.clone(), leader_handle.clone(), bind_addr).await;
+        let pump = Pump::spawn_with_setup(
+            leader_assigned,
+            leader_handle.clone(),
+            bind_addr,
+            regional_admin_addr,
+        )
+        .await;
         debug!("Sending Start message to pump...");
         let _ = pump.send(Start {}).await;
 

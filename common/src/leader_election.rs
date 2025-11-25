@@ -116,6 +116,7 @@ impl LeaderElection {
         Ok(actor)
     }
 
+    #[allow(unused_assignments)]
     async fn run_actor(mut self, mut mailbox: UnboundedReceiver<LeaderMessage>) {
         let mut got_ok;
         let mut election_in_progress = false;
@@ -168,15 +169,15 @@ impl LeaderElection {
                     got_ok = true;
                 }
                 LeaderMessage::ReceivedCoordinator { id_from } => {
-                    if let Some(current_leader) = self.leader_id {
-                        if current_leader == id_from {
-                            election_info!(
-                                "[{}] Duplicate coordinator for {} ignored",
-                                self.id,
-                                id_from
-                            );
-                            continue;
-                        }
+                    if let Some(current_leader) = self.leader_id
+                        && current_leader == id_from
+                    {
+                        election_info!(
+                            "[{}] Duplicate coordinator for {} ignored",
+                            self.id,
+                            id_from
+                        );
+                        continue;
                     }
 
                     leader_info!("[{}] Received Coordinator from {}", self.id, id_from);

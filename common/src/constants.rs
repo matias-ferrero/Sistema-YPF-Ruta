@@ -2,7 +2,9 @@
 pub const ADDRESS_COMPANY: &str = "127.0.0.1:8080";
 pub const PUMP_BASE_PORT: u32 = 9000;
 pub const ADDRESS_PUMP_BASE: &str = "127.0.0.1:";
-pub const PRICEPERLITER: f64 = 1606.0;
+pub const PRICEPERLITER: u32 = 1606;
+pub const ADDRESS_REGIONAL_ADMIN: &str = "127.0.0.1:";
+pub const REGIONAL_ADMIN_PORT: u32 = 30000;
 
 pub const LOCALHOST: &str = "127.0.0.1";
 pub const COMPANY_LEADER_PORT: u16 = 60000;
