@@ -2,7 +2,8 @@ use crate::admin_actor::CompanyAdminActor;
 use actix::{Actor, System};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use common::message::*;
-use log::info;
+use log::{debug, info};
+
 use std::io::{Write, stdin, stdout};
 use tokio::io::AsyncWriteExt;
 use tokio::{net::TcpStream, sync::mpsc};
@@ -22,18 +23,17 @@ impl CompanyAdminClient {
         let server_address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
         let stream = match TcpStream::connect(&server_address).await {
             Ok(s) => {
-                println!("[COMPANY ADMIN] Conectado!");
+                info!("[COMPANY ADMIN] Conectado!");
                 s
             }
             Err(e) => {
-                info!("Failed to connect to server at {}: {}", server_address, e);
-                info!("Terminating program - cannot proceed without server connection");
+                debug!("Failed to connect to server at {}: {}", server_address, e);
+                debug!("Terminating program - cannot proceed without server connection");
                 System::current().stop();
                 std::process::exit(1);
             }
         };
 
-        // split de stream en reader + writer
         let (reader, mut writer) = stream.into_split();
         let id_message = format!("COMPANY {}\n", self.company_id);
 
@@ -77,7 +77,6 @@ impl CompanyAdminClient {
                 }
             }
 
-            // Esperamos la respuesta del actor (desde TCP)
             self.waiting_for_server_response(&mut rx).await;
         }
 
@@ -90,7 +89,7 @@ impl CompanyAdminClient {
             println!("\n=> Respuesta del servidor: ");
             println!("{}", resp);
         } else {
-            println!("Error recibiendo respuesta!");
+            debug!("Error recibiendo respuesta!");
         }
     }
 

@@ -1,32 +1,16 @@
 use actix::{
     Actor, ActorContext, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture,
 };
+use log::{debug, error, info};
 use std::collections::HashMap;
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task;
 
+use crate::persistence::*;
 use crate::registry::{RegisterCompany, RegistryActor};
 use common::message::*;
 use common::tcp_protocol::TCPProtocol;
-
-#[derive(Debug, Clone)]
-pub struct Gasto {
-    pub descripcion: String,
-    pub card_id: u32,
-    pub monto: u32,
-    pub timestamp: String, // O usar chrono::DateTime
-}
-
-// ----------------------------------------------------
-// 2. Struct para representar una Tarjeta (Card)
-// ----------------------------------------------------
-// (Este será el valor del HashMap)
-#[derive(Debug)]
-pub struct Card {
-    pub saldo_actual: u32,            // El saldo disponible de la tarjeta
-    pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
-}
 
 #[allow(dead_code)]
 pub struct CompanyHandler {
@@ -34,6 +18,7 @@ pub struct CompanyHandler {
     reader: Option<OwnedReadHalf>,
     writer: Option<OwnedWriteHalf>,
     registry: Addr<RegistryActor>,
+    persistence: Addr<PersistenceActor>,
     balance: u32,
     cards: HashMap<u32, Card>,
 }
@@ -42,26 +27,50 @@ impl CompanyHandler {
     pub fn new(
         stream: TcpStream,
         ctx: &mut Context<Self>,
-        registry: Addr<RegistryActor>,
         company_id: String,
+        registry: Addr<RegistryActor>,
+        persistence: Addr<PersistenceActor>,
     ) -> Self {
-        let (reader, writer) = stream.into_split();
+        // después de crear la instancia:
+        let path = format!("data/{}.json", company_id);
+        let mut balance = 0;
+        let mut cards: HashMap<u32, Card> = HashMap::new();
+        #[allow(clippy::collapsible_if)]
+        if let Ok(data) = std::fs::read_to_string(&path) {
+            if let Ok(state) = serde_json::from_str::<CompanyStateData>(&data) {
+                info!("[CompanyHandler {}] Estado cargado desde JSON.", company_id);
+                balance = state.balance;
+                cards = state.cards;
+            }
+        }
 
         registry.do_send(RegisterCompany {
             company_id: company_id.clone(),
             addr: ctx.address(),
         });
 
-        println!("[CompanyHandler {}] Empresa conectada!", company_id);
+        let (reader, writer) = stream.into_split();
+        info!("[CompanyHandler {}] Empresa conectada!", company_id);
 
         CompanyHandler {
             company_id,
             reader: Some(reader),
             writer: Some(writer),
             registry,
-            balance: 0,
-            cards: HashMap::new(),
+            persistence,
+            balance,
+            cards,
         }
+    }
+
+    fn persist_state(&self) {
+        let state = CompanyStateData::from_handler(self.balance, self.cards.clone());
+        let serialized = serde_json::to_string_pretty(&state).unwrap();
+
+        self.persistence.do_send(PersistCompanyState {
+            company_id: self.company_id.clone(),
+            json_state: serialized,
+        });
     }
 
     fn spawn_read_loop(&mut self, ctx: &mut Context<Self>) {
@@ -72,8 +81,8 @@ impl CompanyHandler {
             loop {
                 let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
                     Ok(t) => t,
-                    Err(_) => {
-                        //println!("read error: {}", e);
+                    Err(e) => {
+                        error!("read error: {}", e);
                         addr.do_send(Disconnect);
                         break;
                     }
@@ -83,7 +92,7 @@ impl CompanyHandler {
                     match TCPProtocol::receive_msg_from_reader(&mut reader).await {
                         Ok(v) => v,
                         Err(e) => {
-                            println!("payload error: {}", e);
+                            error!("payload error: {}", e);
                             break;
                         }
                     };
@@ -115,7 +124,7 @@ impl CompanyHandler {
                     }
 
                     _ => {
-                        println!(
+                        debug!(
                             "[CompanyHandler] Received an unknown MsgType: {:?}",
                             msg_type
                         );
@@ -134,7 +143,7 @@ impl CompanyHandler {
         let serialized = match serde_json::to_string(payload) {
             Ok(s) => s,
             Err(e) => {
-                eprintln!("serialize error: {}", e);
+                error!("serialize error: {}", e);
                 return;
             }
         };
@@ -148,7 +157,7 @@ impl CompanyHandler {
             .map(|(writer, res), actor, _ctx| {
                 actor.writer = Some(writer);
                 if let Err(e) = res {
-                    eprintln!("send error: {}", e);
+                    error!("send error: {}", e);
                 }
             });
 
@@ -157,12 +166,13 @@ impl CompanyHandler {
     }
 
     pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
-        println!(
+        info!(
             "[CompanyHandler {}] Agregando saldo: {}. Saldo previo: {}",
             self.company_id, amount, self.balance
         );
         self.balance += amount;
 
+        self.persist_state();
         Ok(self.balance)
     }
 
@@ -185,6 +195,7 @@ impl CompanyHandler {
                 }
                 card.saldo_actual = new_limit;
 
+                self.persist_state();
                 Ok(new_limit)
             }
 
@@ -243,6 +254,7 @@ impl CompanyHandler {
         self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
 
+        self.persist_state();
         Ok(())
     }
 }
@@ -251,13 +263,13 @@ impl Actor for CompanyHandler {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        println!("[CompanyHandler {}] Actor started.", self.company_id);
+        info!("[CompanyHandler {}] Actor started.", self.company_id);
         self.spawn_read_loop(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        println!(
-            "[CompanyHandler {}] Actor detenido. Balance final: {}. Tarjetas: {}.",
+        info!(
+            "[CompanyHandler {}] Actor stopped. Final Balance: {}. Cards: {}.",
             self.company_id,
             self.balance,
             self.cards.len()
@@ -273,7 +285,7 @@ impl Handler<Disconnect> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
-        println!(
+        debug!(
             "[CompanyHandler {}] Cliente desconectado! Cerrando actor...",
             self.company_id
         );
@@ -301,7 +313,7 @@ impl Handler<ChargeBalance> for CompanyHandler {
         let new_balance = match self.add_balance(amount) {
             Ok(new) => new,
             Err(e) => {
-                eprintln!(
+                error!(
                     "[CompanyHandler {}] Error en add_balance: {}",
                     self.company_id, e
                 );

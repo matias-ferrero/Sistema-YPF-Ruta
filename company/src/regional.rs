@@ -12,9 +12,11 @@ Representa un admin regional. Cuando recibe un pedido de carga:
 ProcessFuelRequest { empleado_id, monto, estación_id }.
 */
 
+use crate::persistence::PersistenceActor;
 #[allow(unused_imports)]
 use crate::registry::{GetCompanyAddr, RegistryActor};
 use actix::{Actor, Addr, Context};
+use log::info;
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
@@ -24,18 +26,20 @@ pub struct RegionalAdminHandler {
     writer: Option<OwnedWriteHalf>,
     reader: Option<OwnedReadHalf>,
     registry: Addr<RegistryActor>,
+    persistence: Addr<PersistenceActor>,
 }
 
 impl RegionalAdminHandler {
     pub fn new(
         stream: TcpStream,
         _ctx: &mut Context<Self>,
-        reg: Addr<RegistryActor>,
         reg_admin_id: String,
+        registry: Addr<RegistryActor>,
+        persistence: Addr<PersistenceActor>,
     ) -> Self {
         let (read, write) = stream.into_split();
 
-        println!(
+        info!(
             "[RegionalAdminHandler {}] AdminRegional conectado!",
             reg_admin_id
         );
@@ -43,7 +47,8 @@ impl RegionalAdminHandler {
             reg_admin_id,
             writer: Some(write),
             reader: Some(read),
-            registry: reg,
+            registry,
+            persistence,
         }
     }
 }

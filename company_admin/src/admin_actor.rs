@@ -1,5 +1,5 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, Message, System, WrapFuture};
-use log::debug;
+use log::{debug, error, info};
 use serde_json::Value;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
@@ -80,7 +80,7 @@ impl CompanyAdminActor {
             .map(|(writer, r), actor, _| {
                 actor.writer = Some(writer);
                 if let Err(e) = r {
-                    eprintln!("send error: {}", e);
+                    error!("send error: {}", e);
                 }
             });
 
@@ -101,11 +101,11 @@ impl Actor for CompanyAdminActor {
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        debug!("CompanyAdmin actor stopped");
+        info!("[COMPANY ADMIN {}] Actor stopped!", self.company_id);
     }
 
     fn started(&mut self, ctx: &mut Context<Self>) {
-        println!("[COMPANY ADMIN {}] Actor Iniciado!", self.company_id);
+        info!("[COMPANY ADMIN {}] Actor started!", self.company_id);
         let reader = self.reader.take().unwrap();
 
         let cancel_token = CancellationToken::new();
@@ -113,7 +113,6 @@ impl Actor for CompanyAdminActor {
 
         let addr = ctx.address();
 
-        // arrancamos SOLO el loop lector
         self.spawn_reader_loop(reader, addr, cancel_token);
     }
 }

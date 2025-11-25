@@ -1,7 +1,6 @@
 use actix::Message;
 use serde::{Deserialize, Serialize};
 
-/*-------------------CARD MESSAGES------------------------------- */
 /*
  * Msg types used in the TCP Protocol as operation codes.
  * We could put #[repr(u8)] here for better serialization operation codes
@@ -34,6 +33,13 @@ impl MsgType {
 }
 
 /*
+----------------------------------------------
+              PROTOCOL MESSAGES
+----------------------------------------------
+*/
+
+/*-------------------CARD MESSAGES------------------------------- */
+/*
  * Common request data structure for protocol messages.
  */
 #[allow(dead_code)]
@@ -43,12 +49,6 @@ pub struct FuelRequestData {
     pub card_id: u32,
     pub liters: u32,
 }
-
-/*
-----------------------------------------------
-              PROTOCOL MESSAGES
-----------------------------------------------
-*/
 
 /*
  * Messages used in the TCP protocol between GasPump and Card.

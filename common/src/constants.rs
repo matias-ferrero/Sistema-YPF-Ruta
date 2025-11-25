@@ -9,11 +9,6 @@ pub const COMPANY_LEADER_PORT: u16 = 60000;
 pub const COMPANIES_FINAL_PORT: u16 = 60009;
 // let address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
 
-pub enum OpCodes {
-    RefuelRequest,
-    GetLimit,
-}
-
 // Default service station address used by Card client. For local testing
 // point it to the leader pump (first pump) which binds to 127.0.0.1:PUMP_BASE_PORT
 pub const ADDRESS_SERVICE_STATION: &str = "127.0.0.1:9001"; // TODO: list of gas pumps
