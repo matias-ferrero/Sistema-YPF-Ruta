@@ -12,6 +12,7 @@ actix-rt = "2.11.0"
 tokio = "1.48.0"
 tokio-macros = "1"
 common = { path = "../common" }
+regional_admin = { path = "../regional_admin" }
 serde = { version = "1.0", features = ["derive"] }
 rustls = { version = "0.21", features = ["dangerous_configuration"] }
 serde_json = "1.0"

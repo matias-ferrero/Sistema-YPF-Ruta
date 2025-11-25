@@ -411,6 +411,7 @@ dependencies = [
  "quinn",
  "rand 0.9.2",
  "rcgen",
+ "regional_admin",
  "rustls",
  "serde",
  "serde_json",
@@ -457,10 +458,14 @@ checksum = "135b12329e5e3ce057a9f972339ea52bc954fe1e9358ef27f95e89716fbc5424"
 name = "integration-tests"
 version = "0.1.0"
 dependencies = [
+ "card",
  "colored",
  "common",
+ "company",
  "env_logger 0.10.2",
+ "gas_pump",
  "log",
+ "regional_admin",
  "tokio",
 ]
 
