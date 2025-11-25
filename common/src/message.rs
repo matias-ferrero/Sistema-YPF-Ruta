@@ -72,7 +72,7 @@ pub enum GasPumpYPFMessage {
  * Messages used in the TCP protocol between GasPump and RegionalAdmin.
  */
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum RegionalAdminMessage {
     PumpExpense {
         pump_address: String,

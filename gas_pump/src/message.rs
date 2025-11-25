@@ -1,8 +1,16 @@
 use std::collections::HashMap;
 
 use actix::Addr;
+use actix::prelude::*;
+use common::message::RegionalAdminMessage;
+// For Message, Handler traits and rtype attribute
+use log::info; // For info! macro
+use serde::{Deserialize, Serialize}; // If you need serialization
 
-use crate::pump::Pump;
+use crate::pump::{Pump, PumpRegionalAdminConnection};
+use actix::prelude::*;
+use common::message::{Expense, MsgType};
+use regional_admin::connection_actor::RegionalAdminConnectionActor;
 
 // Message used to update a pump with the current map of pump addresses
 pub struct UpdatePumps {
@@ -40,20 +48,12 @@ pub struct GetLeaderInfo {
     pub requester_port: u32,
 }
 
-pub struct FindLeader {
-    pub requester_port: u32,
-}
-
 // Message sent from the TCP listener task to the pump actor carrying a
 // parsed fuel request received over TCP (from a card). The pump actor
 // will process it (forward to leader) and return an ack boolean.
 pub struct TcpFuelRequest {
     pub request: common::message::FuelRequestData,
     pub card_address: String,
-}
-
-impl actix::Message for FindLeader {
-    type Result = Option<u32>;
 }
 
 impl actix::Message for SetLeader {
@@ -81,4 +81,36 @@ impl actix::Message for Election {
 }
 impl actix::Message for Coordinator {
     type Result = ();
+}
+
+//------------------
+
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct StoreRegionalAdminConnection {
+    pub connection: Addr<PumpRegionalAdminConnection>,
+}
+
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct ConnectToRegionalAdmin;
+
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct SendToRegionalAdmin {
+    pub msg_type: MsgType,
+    pub content: RegionalAdminMessage,
+}
+
+impl SendToRegionalAdmin {
+    pub fn new(msg_type: MsgType, content: RegionalAdminMessage) -> Self {
+        Self { msg_type, content }
+    }
+}
+
+// In your message.rs file
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct SendToClient<T> {
+    pub content: T,
 }
