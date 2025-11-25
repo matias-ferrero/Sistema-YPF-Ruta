@@ -1,6 +1,6 @@
 use crate::message::{
-    Coordinator, Election, ExpenseConfirmed, FindLeader, GetLeaderInfo, SetLeader, TcpFuelRequest,
-    UpdatePumps,
+    Coordinator, Election, ExpenseConfirmed, FindLeader, GetLeaderInfo, PumpMessage, SetLeader,
+    TcpFuelRequest, UpdatePumps,
 };
 use actix::{Actor, ActorContext, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
@@ -14,6 +14,11 @@ use common::tcp_protocol::TCPProtocol;
 use common::{
     crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info,
 };
+
+use quinn::{Endpoint, RecvStream, SendStream, ServerConfig};
+use rustls::{Certificate, PrivateKey};
+use std::sync::Arc;
+
 use log::error;
 use rand::Rng;
 use std::collections::{HashMap, VecDeque};
@@ -21,6 +26,7 @@ use std::time::{Duration, Instant};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
+
 pub struct Pump {
     pub address: String,
     pub pumps: HashMap<String, bool>, // puerto, activo
@@ -70,6 +76,129 @@ impl Pump {
         }
     }
 
+    pub fn start_quic_listener(&self, pump_addr: Addr<Pump>) {
+        let address = self.address.clone();
+
+        tokio::spawn(async move {
+            // ⬇️ configure_server() is cleanly used here
+            let server_config = match Pump::configure_server() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    error!("QUIC server config failed: {e}");
+                    return;
+                }
+            };
+
+            if let Err(e) = Pump::run_quic_listener(address, pump_addr, server_config).await {
+                error!("QUIC listener failed: {}", e);
+            }
+        });
+    }
+
+    pub fn configure_server() -> anyhow::Result<quinn::ServerConfig> {
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()])?;
+        let key = PrivateKey(cert.serialize_private_key_der());
+        let cert = Certificate(cert.serialize_der()?);
+
+        let mut server_config = ServerConfig::with_single_cert(vec![cert], key)?;
+        server_config.transport = Arc::new(quinn::TransportConfig::default());
+
+        Ok(server_config)
+    }
+
+    async fn run_quic_listener(
+        address: String,
+        pump_addr: Addr<Pump>,
+        server_config: quinn::ServerConfig,
+    ) -> anyhow::Result<()> {
+        fuel_info!("🚀 Starting QUIC server on {}", address);
+
+        // Create endpoint with the provided server config (don't call configure_server again!)
+        let endpoint = Endpoint::server(server_config, address.parse()?)?;
+
+        fuel_info!("✅ QUIC server successfully bound to {}", address);
+
+        // Accept incoming connections
+        while let Some(connecting) = endpoint.accept().await {
+            let pump = pump_addr.clone();
+
+            tokio::spawn(async move {
+                match connecting.await {
+                    Ok(connection) => {
+                        fuel_debug!(
+                            "✅ QUIC connection established from {}",
+                            connection.remote_address()
+                        );
+
+                        while let Some(stream) = connection.accept_uni().await.ok() {
+                            tokio::spawn(Pump::handle_quic_stream(stream, pump.clone()));
+                        }
+                    }
+                    Err(e) => {
+                        error!("❌ QUIC connection failed: {}", e);
+                    }
+                }
+            });
+        }
+
+        Ok(())
+    }
+
+    async fn handle_quic_stream(mut stream: RecvStream, pump_addr: Addr<Pump>) {
+        let mut buf = vec![0u8; 64 * 1024]; // Pre-allocate buffer
+
+        match stream.read(&mut buf).await {
+            Ok(Some(bytes_read)) => {
+                buf.truncate(bytes_read);
+            }
+            Ok(None) => {
+                error!("QUIC stream ended unexpectedly");
+                return;
+            }
+            Err(e) => {
+                error!("QUIC read error: {}", e);
+                return;
+            }
+        }
+
+        let req_str = match String::from_utf8(buf) {
+            Ok(s) => s,
+            Err(_) => {
+                error!("Invalid UTF-8 from QUIC");
+                return;
+            }
+        };
+
+        // Reuse your existing parsing logic
+        match serde_json::from_str::<MessagesPump>(&req_str) {
+            Ok(MessagesPump::RefuelRequest {
+                request,
+                card_address,
+                ..
+            }) => {
+                let _ = pump_addr
+                    .send(crate::message::TcpFuelRequest {
+                        request: FuelRequestData {
+                            company_id: request.company_id,
+                            card_id: request.card_id,
+                            liters: request.liters,
+                        },
+                        card_address,
+                    })
+                    .await;
+            }
+            Ok(_) => fuel_debug!("Unknown QUIC message"),
+            Err(e) => error!("Failed to parse QUIC message: {}", e),
+        }
+    }
+
+    async fn send_quic_ack(mut stream: quinn::SendStream, ok: bool) -> anyhow::Result<()> {
+        let msg = serde_json::to_vec(&GasPumpYPFMessage::FuelComplete { success: ok })?;
+        stream.write_all(&msg).await?;
+        stream.finish().await?;
+        Ok(())
+    }
+
     pub async fn spawn_with_setup(
         leader_assigned: bool,
         leader_handle: Option<Addr<Pump>>,
@@ -101,20 +230,27 @@ impl Pump {
         }
         self.listener_started = true;
         let addr = self.address.clone();
-        self.start_listener(&addr, pump_addr);
+
+        // Use TCP for cards (keep existing implementation)
+        self.start_tcp_listener(&addr, pump_addr.clone());
+
+        // Add QUIC listener for pump-to-pump communication
+        self.start_quic_listener_for_pumps(pump_addr);
     }
 
-    pub fn start_listener(&self, address: &str, pump_addr: Addr<Pump>) {
+    // Keep this method exactly as it is - it handles card connections via TCP
+    pub fn start_tcp_listener(&self, address: &str, pump_addr: Addr<Pump>) {
         let address = address.to_string();
         tokio::spawn(async move {
             Self::run_tcp_listener(address, pump_addr).await;
         });
     }
 
+    // This stays the same - TCP for card communication
     async fn run_tcp_listener(address: String, pump_addr: Addr<Pump>) {
         let listener = match TcpListener::bind(&address).await {
             Ok(l) => {
-                fuel_debug!("pump successfully bound to {}", address);
+                fuel_info!("🎧 TCP server (for cards) bound to {}", address);
                 l
             }
             Err(e) => {
@@ -126,6 +262,7 @@ impl Pump {
         loop {
             match listener.accept().await {
                 Ok((stream, peer_addr)) => {
+                    fuel_debug!("💳 Card TCP connection from {}", peer_addr);
                     let peer_addr = peer_addr.to_string();
                     let pump_addr = pump_addr.clone();
                     tokio::spawn(async move {
@@ -506,7 +643,7 @@ impl Pump {
     }
 
     fn recover_pending_expenses(&mut self) {
-        if !self.buffered_expenses_pump.is_empty() {
+        if (!self.buffered_expenses_pump.is_empty()) {
             fuel_info!(" Recovering pending expense after leader change");
 
             // Clone the pending expense
@@ -566,6 +703,261 @@ impl Pump {
         }
 
         crash_info!("Leader failure broadcast complete");
+    }
+
+    /// Start QUIC listener specifically for pump-to-pump communication
+    pub fn start_quic_listener_for_pumps(&self, pump_addr: Addr<Pump>) {
+        let pump_quic_address = self.get_pump_quic_address();
+
+        tokio::spawn(async move {
+            let server_config = match Pump::configure_server() {
+                Ok(cfg) => cfg,
+                Err(e) => {
+                    error!("QUIC server config failed: {e}");
+                    return;
+                }
+            };
+
+            if let Err(e) =
+                Pump::run_pump_quic_listener(pump_quic_address, pump_addr, server_config).await
+            {
+                error!("Pump QUIC listener failed: {}", e);
+            }
+        });
+    }
+
+    /// Get QUIC address for pump-to-pump communication (different port)
+    fn get_pump_quic_address(&self) -> String {
+        let base_port = self
+            .address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+            .unwrap_or(9000);
+
+        // Use different port for QUIC pump communication (e.g., +1000)
+        format!("127.0.0.1:{}", base_port + 1000)
+    }
+
+    /// QUIC listener specifically for pump-to-pump messages
+    async fn run_pump_quic_listener(
+        address: String,
+        pump_addr: Addr<Pump>,
+        server_config: quinn::ServerConfig,
+    ) -> anyhow::Result<()> {
+        election_info!("🔗 Starting PUMP QUIC server on {}", address);
+
+        let endpoint = Endpoint::server(server_config, address.parse()?)?;
+        election_info!("✅ PUMP QUIC server bound to {}", address);
+
+        while let Some(connecting) = endpoint.accept().await {
+            let pump = pump_addr.clone();
+
+            tokio::spawn(async move {
+                match connecting.await {
+                    Ok(connection) => {
+                        election_debug!(
+                            "🔗 QUIC pump connection from {}",
+                            connection.remote_address()
+                        );
+
+                        // Handle pump-to-pump streams
+                        while let Some(stream) = connection.accept_uni().await.ok() {
+                            tokio::spawn(Pump::handle_pump_quic_stream(stream, pump.clone()));
+                        }
+                    }
+                    Err(e) => {
+                        error!("❌ PUMP QUIC connection failed: {}", e);
+                    }
+                }
+            });
+        }
+
+        Ok(())
+    }
+
+    /// Handle QUIC streams for pump-to-pump communication
+    async fn handle_pump_quic_stream(mut stream: RecvStream, pump_addr: Addr<Pump>) {
+        let mut buf = Vec::with_capacity(4096); // Smaller buffer for pump messages
+
+        if let Err(e) = stream.read_to_end(4096).await {
+            error!("❌ PUMP QUIC read error: {}", e);
+            return;
+        }
+
+        let msg_str = match String::from_utf8(buf) {
+            Ok(s) => s,
+            Err(_) => {
+                error!("❌ Invalid UTF-8 in pump QUIC message");
+                return;
+            }
+        };
+
+        election_debug!("📨 PUMP QUIC message: {}", msg_str);
+
+        // Parse pump-to-pump messages
+        match Self::parse_pump_message(&msg_str) {
+            Ok(pump_msg) => {
+                Self::handle_pump_message(pump_msg, pump_addr).await;
+            }
+            Err(e) => {
+                error!("❌ Failed to parse pump QUIC message: {}", e);
+            }
+        }
+    }
+
+    /// Parse pump-to-pump messages from QUIC
+    fn parse_pump_message(msg_str: &str) -> Result<PumpMessage, String> {
+        serde_json::from_str::<PumpMessage>(msg_str).map_err(|e| format!("Parse error: {}", e))
+    }
+
+    /// Handle parsed pump-to-pump messages
+    async fn handle_pump_message(msg: PumpMessage, pump_addr: Addr<Pump>) {
+        match msg {
+            PumpMessage::Election { sender_port } => {
+                election_info!("🗳️ QUIC Election from pump {}", sender_port);
+                let _ = pump_addr.send(Election { sender_port }).await;
+            }
+            PumpMessage::Coordinator { sender_port } => {
+                leader_info!("👑 QUIC Coordinator from pump {}", sender_port);
+                let _ = pump_addr.send(Coordinator { sender_port }).await;
+            }
+            PumpMessage::Expense(expense) => {
+                fuel_info!("💰 QUIC Expense: ${}", expense.total);
+                let _ = pump_addr.send(expense).await;
+            }
+            PumpMessage::LeaderFailure {
+                failed_leader_port,
+                sender_port: 0,
+            } => {
+                crash_info!(
+                    "💥 QUIC Leader failure notification: {}",
+                    failed_leader_port
+                );
+                let _ = pump_addr.send(Election { sender_port: 0 }).await;
+            }
+            PumpMessage::LeaderFailure { sender_port, .. } if sender_port >= 1 => {
+                crash_info!(
+                    "💥 QUIC Leader failure notification from pump {}",
+                    sender_port
+                );
+            }
+            PumpMessage::LeaderFailure { sender_port, .. } => {
+                crash_info!(
+                    "💥 QUIC Leader failure notification with unexpected sender_port: {}",
+                    sender_port
+                );
+            }
+            PumpMessage::HeartbeatRequest { .. } => {
+                election_debug!("💓 QUIC Heartbeat request");
+            }
+            PumpMessage::HeartbeatResponse { .. } => {
+                election_debug!("💓 QUIC Heartbeat response");
+            }
+            PumpMessage::StatusRequest { requester_port: _ } => todo!(),
+            PumpMessage::StatusResponse {
+                sender_port: _,
+                is_leader: _,
+                leader_port: _,
+                active: _,
+            } => todo!(),
+            PumpMessage::ExpenseAck {
+                sender_port: _,
+                expense_id: _,
+                success: _,
+            } => todo!(),
+            PumpMessage::LeaderResignation {
+                resigning_leader_port: _,
+                reason: _,
+            } => todo!(),
+            PumpMessage::TopologyUpdate {
+                sender_port: _,
+                active_pumps: _,
+            } => todo!(),
+            PumpMessage::EmergencyShutdown {
+                sender_port: _,
+                reason: _,
+            } => todo!(),
+        }
+    }
+
+    /// Send message to another pump via QUIC
+    pub async fn send_quic_message_to_pump(
+        target_address: &str,
+        message: PumpMessage,
+    ) -> Result<(), String> {
+        let target_quic_port =
+            Self::extract_port_from_address(target_address).ok_or("Invalid target address")? + 1000;
+
+        let target_quic_addr = format!("127.0.0.1:{}", target_quic_port);
+
+        election_debug!("📤 Sending QUIC message to pump {}", target_quic_addr);
+
+        // Create client endpoint
+        let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
+            .map_err(|e| format!("Failed to create client endpoint: {}", e))?;
+
+        // Configure client to accept self-signed certificates
+        let mut client_config = rustls::ClientConfig::builder()
+            .with_safe_defaults()
+            .with_custom_certificate_verifier(std::sync::Arc::new(SkipServerVerification))
+            .with_no_client_auth();
+
+        endpoint.set_default_client_config(quinn::ClientConfig::new(std::sync::Arc::new(
+            client_config,
+        )));
+
+        // Connect and send
+        let connection = endpoint
+            .connect(target_quic_addr.parse().unwrap(), "localhost")
+            .map_err(|e| format!("Failed to connect: {}", e))?
+            .await
+            .map_err(|e| format!("Connection failed: {}", e))?;
+
+        let mut stream = connection
+            .open_uni()
+            .await
+            .map_err(|e| format!("Failed to open stream: {}", e))?;
+
+        let msg_bytes =
+            serde_json::to_vec(&message).map_err(|e| format!("Serialization failed: {}", e))?;
+
+        stream
+            .write_all(&msg_bytes)
+            .await
+            .map_err(|e| format!("Write failed: {}", e))?;
+
+        stream
+            .finish()
+            .await
+            .map_err(|e| format!("Stream finish failed: {}", e))?;
+
+        election_debug!("✅ QUIC message sent to pump {}", target_quic_addr);
+        Ok(())
+    }
+
+    fn extract_port_from_address(address: &str) -> Option<u32> {
+        address
+            .rsplit(':')
+            .next()
+            .and_then(|p| p.parse::<u32>().ok())
+    }
+}
+
+// Skip certificate verification for self-signed certs
+struct SkipServerVerification;
+
+impl rustls::client::ServerCertVerifier for SkipServerVerification {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &rustls::Certificate,
+        _intermediates: &[rustls::Certificate],
+        _server_name: &rustls::ServerName,
+        _scts: &mut dyn Iterator<Item = &[u8]>,
+        _ocsp_response: &[u8],
+        _now: std::time::SystemTime,
+    ) -> Result<rustls::client::ServerCertVerified, rustls::Error> {
+        Ok(rustls::client::ServerCertVerified::assertion())
     }
 }
 
@@ -708,7 +1100,7 @@ impl Handler<Election> for Pump {
         }
 
         // Ensure election system is initialized
-        if !self.ensure_election_initialized() {
+        if (!self.ensure_election_initialized()) {
             election_info!(" Failed to initialize election for pump {}", self.address);
             return;
         }
@@ -789,12 +1181,14 @@ impl Handler<Coordinator> for Pump {
             .next()
             .and_then(|p| p.parse::<u32>().ok())
         {
-            Some(p) => p == sender_port,
+            Some(_) => {
+                self.leader_assigned = true;
+                let leader_addr_opt = self.addr_pumps.get(&sender_port).cloned();
+                self.leader_addr = leader_addr_opt;
+                true
+            }
             None => false,
         };
-        self.leader_assigned = true;
-        let leader_addr_opt = self.addr_pumps.get(&sender_port).cloned();
-        self.leader_addr = leader_addr_opt;
     }
 }
 
@@ -872,36 +1266,34 @@ impl Handler<Expense> for Pump {
     type Result = bool;
 
     fn handle(&mut self, msg: Expense, _ctx: &mut Self::Context) -> Self::Result {
-        if self.is_leader && self.should_crash() {
-            crash_info!(" LEADER {} CRASHED while processing expense!", self.address);
+        if self.is_leader {
+            // Handle as leader
+            fuel_info!(
+                "💰 Leader {} processing expense: ${}",
+                self.address,
+                msg.total
+            );
+            self.mailbox_expenses_lider.push_back(msg.clone());
+            return true;
+        } else {
+            // Forward to leader via QUIC
+            if let Some(leader_port) = self.leader_port {
+                let leader_address = format!("127.0.0.1:{}", leader_port);
 
-            //TODO
-            self.broadcast_leader_failure();
-            self.simulate_crash();
-
-            _ctx.stop();
-
-            return false;
+                tokio::spawn(async move {
+                    let pump_msg = PumpMessage::Expense(msg);
+                    if let Err(e) = Self::send_quic_message_to_pump(&leader_address, pump_msg).await
+                    {
+                        error!("❌ Failed to send expense via QUIC: {}", e);
+                    } else {
+                        fuel_info!("✅ Expense forwarded to leader via QUIC");
+                    }
+                });
+                return true;
+            } else {
+                error!("❌ No leader to forward expense to");
+                return false;
+            }
         }
-
-        fuel_info!(
-            "Station Leader with address {} received Expense: Company {}, Card {}, Total {}, Date {}",
-            self.address,
-            msg.company_id,
-            msg.card_id,
-            msg.total,
-            msg.date
-        );
-        self.mailbox_expenses_lider.push_back(msg.clone());
-
-        if let Some(pump_addr) = self.addr_pumps.get(&(msg.company_id as u32)) {
-            let confirmation = ExpenseConfirmed {
-                pump_id: self.get_my_id(),
-                state: self.mailbox_expenses_lider.len() % 2 == 0,
-            };
-            let _ = pump_addr.do_send(confirmation);
-        }
-
-        return true;
     }
 }

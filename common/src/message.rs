@@ -132,7 +132,7 @@ impl Message for RefuelRequest {
 }
 
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Expense {
     pub company_id: u32,
     pub card_id: u32,
