@@ -122,7 +122,7 @@ struct RegionalAdmin {
 ---
 ### Surtidor (Pump)
 **Finalidad:**
-Atiende pedidos de carga de combustible de las tarjetas. Implementa el algoritmo Bully para elección de líder usando QUIC para comunicación rápida y confiable. El líder recibe y almacena los gastos de todos los surtidores de la estación. Puede simular caídas y recuperación.
+Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabildiad. Puede simular caídas y recuperación.
 
 **Estado Interno:**
 ```rust
@@ -238,29 +238,28 @@ A continuación se describen los comportamientos implementados y las medidas de 
     - **Acción:** La operación debe reintentarse desde el cliente (tarjeta). El actor Card maneja la conexión TCP con el surtidor y espera confirmación vía `FuelComplete`.
 
 2. **Surtidor (Pump)**
-    - **Comportamiento:** Cuando una tarjeta solicita carga, la solicitud se procesa directamente en el surtidor que recibe la conexión TCP. El surtidor reenvía el gasto al líder. Si el líder no responde, se detecta la falla.
+    - **Comportamiento:** Cuando una tarjeta solicita carga, la solicitud se procesa directamente en el surtidor que recibe la conexión TCP. El surtidor reenvía el gasto al líder vía QUIC. Si el líder no responde, se detecta la falla.
     - **Acción Implementada:** 
-        - Se implementan timeouts en la comunicación con el líder
-        - Al detectar falla del líder, cualquier surtidor puede disparar una elección usando QUIC
+        - Se implementan timeouts en la comunicación con el líder (se usa QUIC)
+        - QUIC proporciona entrega confiable con baja latencia
+        - Al detectar falla del líder, cualquier surtidor puede disparar una elección usando UDP
         - Los gastos pendientes se mantienen en `buffered_expenses_pump` hasta que haya un nuevo líder
         - Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente mediante `recover_pending_expenses()`
 
 3. **Surtidor Líder (Estación de Servicio)**
     - **Comportamiento - Caída del Líder:** 
         - El líder puede simular caídas con 30% de probabilidad al procesar gastos (método `should_crash()`)
-        - Antes de detenerse, el líder difunde un mensaje de falla (`Election { sender_port: 0 }`) a todos los surtidores mediante `broadcast_leader_failure()` usando QUIC
-        - Los surtidores detectan la falla y disparan una elección usando el algoritmo Bully sobre QUIC
+        - Antes de detenerse, el líder difunde un mensaje de falla (`Election { sender_port: 0 }`) a todos los surtidores mediante `broadcast_leader_failure()` usando UDP
+        - Los surtidores detectan la falla y disparan una elección usando el algoritmo Bully sobre UDP
         
     - **Acción Implementada:**
-        - Elección de líder mediante algoritmo Bully implementado en `LeaderElection` usando QUIC
-        - QUIC proporciona entrega confiable con baja latencia
+        - Elección de líder mediante algoritmo Bully implementado en `LeaderElection` usando UDP
         - El surtidor con mayor ID se convierte en el nuevo líder
         - Los surtidores que tenían gastos pendientes los reenvían al nuevo líder
         - Estado de elección incluye: `election_in_progress`, `leader_elected`, timeouts de 500ms (TIMEOUT constante)
-        - Mensajes de elección: `Election`, `OK`, `Coordinator` enviados por streams QUIC dedicados
+        - Mensajes de elección: `Election`, `OK`, `Coordinator` enviados por UDP
         - Una vez elegido, el nuevo líder comienza a recibir gastos en `mailbox_expenses_lider`
         - Se evita spam de elecciones mediante debouncing temporal (`last_election`)
-        - QUIC multiplexing permite enviar múltiples mensajes de elección sin head-of-line blocking
 
 4. **Administrador Regional (RegionalAdmin)**
     - **Comportamiento:** El sistema implementa múltiples administradores regionales distribuidos. Si un regional admin deja de estar disponible, las estaciones automáticamente failover al siguiente regional admin disponible en su lista.
@@ -385,12 +384,12 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 |:-----------|:-------------|:---------------------|:--------------|:----------------|
 | **Card** | **Pump** | `TcpFuelRequest { request: FuelRequestData, card_address: String }` | TCP | Solicita carga de combustible con litros especificados |
 | **Pump** | **Card** | `FuelComplete { success: bool }` | TCP | Confirma si la carga fue exitosa o falló |
-| **Pump** | **Pump (líder)** | `Expense { company_id, card_id, total, date }` | Actix | Surtidor envía gasto al líder para registro |
-| **Pump** | **Pump** | `Election { sender_port: u32 }` | QUIC | Inicia proceso de elección de líder (Bully) |
+| **Pump** | **Pump (líder)** | `Expense { company_id, card_id, total, date }` | QUIC | Surtidor envía gasto al líder para registro |
+| **Pump** | **Pump** | `Election { sender_port: u32 }` | UDP | Inicia proceso de elección de líder (Bully) |
 | **Pump** | **Pump** | `SetLeader { leader_port: u32 }` | Actix | Notifica el nuevo líder elegido |
 | **Pump** | **Pump** | `Coordinator { sender_port: u32 }` | Actix | Anuncia que el emisor es el nuevo coordinador |
 | **Pump** | **Pump** | `UpdatePumps { addr_pumps: HashMap<...> }` | Actix | Actualiza la lista de surtidores disponibles |
-| **Pump** | **Pump** | `ExpenseConfirmed { pump_id, state }` | Actix | Confirma que un gasto fue procesado por el líder |
+| **Pump** | **Pump** | `ExpenseConfirmed { pump_id, state }` | QUIC | Confirma que un gasto fue procesado por el líder |
 | **Pump (líder)** | **RegionalAdmin** | `PumpExpense { pump_address, expense, connection_actor }` | TCP | Reporta gasto al administrador regional |
 | **RegionalAdmin** | **CompanyHandler** | `PumpExpense { pump_address, expense }` | TCP (via SendToClient) | Reenvía gasto a la empresa correspondiente |
 | **CompanyHandler** | **RegionalAdmin** | `PaymentProcessed { pump_address, expense }` | TCP (via SendToClient) | Confirma que el pago fue procesado |
