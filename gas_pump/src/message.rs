@@ -4,14 +4,10 @@ use actix::Addr;
 use actix::prelude::*;
 use common::message::RegionalAdminMessage;
 // For Message, Handler traits and rtype attribute
-use common::message::Expense;
-use log::info; // For info! macro
-use serde::{Deserialize, Serialize}; // If you need serialization
-
 use crate::pump::{Pump, PumpRegionalAdminConnection};
-use actix::prelude::*;
+use common::message::Expense;
 use common::message::MsgType;
-use regional_admin::connection_actor::RegionalAdminConnectionActor;
+use serde::{Deserialize, Serialize}; // If you need serialization
 
 // Message used to update a pump with the current map of pump addresses
 pub struct UpdatePumps {

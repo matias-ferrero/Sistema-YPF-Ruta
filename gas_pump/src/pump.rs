@@ -5,13 +5,11 @@ use crate::message::{
     StoreRegionalAdminConnection, TcpFuelRequest, UpdatePumps,
 };
 // or, if it's in another module:
-use actix::fut::ActorFutureExt;
-use actix::{Actor, ActorContext, Addr, Context, Handler, ResponseFuture, WrapFuture};
+use actix::{Actor, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::leader_election::{LeaderElection, LeaderEvent};
 use common::message::Expense;
 use common::message::FuelRequestData;
-use regional_admin::message::CompanyPaymentProcessed;
 
 use common::message::RegionalAdminMessage;
 use common::message::{FuelRequest, MessagesPump};
@@ -782,9 +780,8 @@ impl Pump {
     fn should_crash_for_operation(&self, operation: CrashableOperation) -> bool {
         let mut rng = rand::rng();
         let crash_probability = match operation {
-            CrashableOperation::ElectionProcessing => 0.15, // 15% during elections
+            CrashableOperation::ElectionProcessing => 0.01, // 1% during elections
             CrashableOperation::ExpenseForwarding => 0.10,  // 10% during expense forwarding
-            CrashableOperation::LeaderProcessing => 0.05,   // 5% during leader operations
             CrashableOperation::NormalOperation => 0.02,    // 2% during normal operations
         };
 
@@ -1048,7 +1045,7 @@ impl Pump {
             tokio::spawn(async move {
                 loop {
                     // Wait 20 seconds between crash checks
-                    tokio::time::sleep(Duration::from_secs(20)).await;
+                    tokio::time::sleep(Duration::from_secs(60)).await;
 
                     crash_info!(" Random crash timer triggered!");
 
@@ -1534,7 +1531,6 @@ impl Handler<Expense> for Pump {
 enum CrashableOperation {
     ElectionProcessing,
     ExpenseForwarding,
-    LeaderProcessing,
     NormalOperation,
 }
 
@@ -1641,7 +1637,7 @@ impl Handler<SendToRegionalAdmin> for Pump {
                 content: msg.content,
             });
             fuel_info!("Message forwarded to Regional Admin connection");
-            true
+            false
         } else {
             error!("No Regional Admin connection available");
             self.connect_to_regional_admin();
