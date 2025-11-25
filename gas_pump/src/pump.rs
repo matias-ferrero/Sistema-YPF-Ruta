@@ -1637,7 +1637,7 @@ impl Handler<SendToRegionalAdmin> for Pump {
                 content: msg.content,
             });
             fuel_info!("Message forwarded to Regional Admin connection");
-            false
+            true
         } else {
             error!("No Regional Admin connection available");
             self.connect_to_regional_admin();

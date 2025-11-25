@@ -4,6 +4,7 @@ use tokio::time::sleep;
 
 // Import the colored macros from common
 use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_info};
+pub mod communication_test;
 
 /// Constants for testing
 pub const PUMP_BASE_PORT: u32 = 9000;
