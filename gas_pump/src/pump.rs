@@ -4,7 +4,7 @@ use crate::message::{
     ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, GetLeaderInfo, SetLeader,
     StoreRegionalAdminConnection, TcpFuelRequest, UpdatePumps,
 };
-// or, if it's in another module:
+
 use actix::{Actor, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::leader_election::{LeaderElection, LeaderEvent};
@@ -33,7 +33,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
-    reader: Option<OwnedReadHalf>, // ✅ Add reader
+    reader: Option<OwnedReadHalf>, 
 }
 
 impl PumpRegionalAdminConnection {
@@ -183,7 +183,6 @@ impl Pump {
         let address = self.address.clone();
 
         tokio::spawn(async move {
-            // ⬇️ configure_server() is cleanly used here
             let server_config = match Pump::configure_server() {
                 Ok(cfg) => cfg,
                 Err(e) => {
@@ -387,7 +386,6 @@ impl Pump {
         self.start_random_crash_system();
     }
 
-    // Keep this method exactly as it is - it handles card connections via TCP
     pub fn start_tcp_listener(&self, address: &str, pump_addr: Addr<Pump>) {
         let address = address.to_string();
         tokio::spawn(async move {
@@ -395,7 +393,6 @@ impl Pump {
         });
     }
 
-    // This stays the same - TCP for card communication
     async fn run_tcp_listener(address: String, pump_addr: Addr<Pump>) {
         let listener = match TcpListener::bind(&address).await {
             Ok(l) => {
@@ -465,7 +462,7 @@ impl Pump {
         _card_address: String,
         leader: Option<Addr<Pump>>,
         leader_port: Option<u32>,
-        election: Option<&LeaderElection>, // Pass election reference if needed
+        election: Option<&LeaderElection>,
     ) -> Result<bool, String> {
         fuel_info!("Processing fuel request: {} liters", request.liters);
         if request.liters == 0 {
@@ -664,7 +661,7 @@ impl Pump {
             self.broadcast_leader_failure();
         }
 
-        // Reset state...
+        // Reset state
         self.is_leader = false;
         self.leader_assigned = false;
         self.leader_port = None;
