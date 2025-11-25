@@ -26,3 +26,4 @@ tokio-util = { version = "0.7", features = ["codec"] }
 tokio-stream = { version = "0.1", features = ["io-util"] }
 num-traits = "0.2.19"
 num-derive = "0.4.2"
+erased-serde = "0.4.9"

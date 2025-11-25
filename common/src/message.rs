@@ -5,10 +5,12 @@ use serde::{Deserialize, Serialize};
  * Msg types used in the TCP Protocol as operation codes.
  * We could put #[repr(u8)] here for better serialization operation codes
  */
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum MsgType {
     FuelRequest,
     FuelComplete,
+    PumpExpense,
+    PaymentProcessed,
     AskTotalBalance = 10,
     ChargeBalance = 11,
     CheckLimit = 12,
@@ -22,6 +24,8 @@ impl MsgType {
         match value {
             0 => Ok(MsgType::FuelRequest),
             1 => Ok(MsgType::FuelComplete),
+            2 => Ok(MsgType::PumpExpense),
+            3 => Ok(MsgType::PaymentProcessed),
             10 => Ok(MsgType::AskTotalBalance),
             11 => Ok(MsgType::ChargeBalance),
             12 => Ok(MsgType::CheckLimit),
@@ -62,6 +66,30 @@ pub enum GasPumpYPFMessage {
     },
     FuelComplete {
         success: bool,
+    },
+}
+
+/*
+ * Messages used in the TCP protocol between GasPump and RegionalAdmin.
+ */
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug)]
+pub enum RegionalAdminMessage {
+    PumpExpense {
+        pump_address: String,
+        expense: Expense,
+    },
+}
+
+/*
+ * Messages used in the TCP protocol between Company and RegionalAdmin.
+ */
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug)]
+pub enum CompanyMessage {
+    PaymentProcessed {
+        pump_address: String,
+        expense: Expense,
     },
 }
 
@@ -132,17 +160,17 @@ impl Message for RefuelRequest {
 }
 
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Clone)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 pub struct Expense {
     pub company_id: u32,
     pub card_id: u32,
-    pub total: f64,
+    pub total: u32,
     pub date: String,
 }
 
 #[allow(dead_code)]
 impl Expense {
-    pub fn new(company_id: u32, card_id: u32, total: f64, date: String) -> Self {
+    pub fn new(company_id: u32, card_id: u32, total: u32, date: String) -> Self {
         Self {
             company_id,
             card_id,
@@ -166,22 +194,26 @@ impl Message for SetAddress {
 }
 
 /*--------COMPANY ADMIN CLIENT / COMPANY HANDLER MESSAGES-------- */
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct AskTotalBalance;
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct ChargeBalance {
     pub amount: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckLimit {
     pub card_id: String,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct EstablishCarBalance {
@@ -189,6 +221,7 @@ pub struct EstablishCarBalance {
     pub amount: u32,
 }
 
+#[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckExpenses {

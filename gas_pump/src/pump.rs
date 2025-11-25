@@ -21,6 +21,8 @@ use std::time::{Duration, Instant};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
+
+#[allow(dead_code)]
 pub struct Pump {
     pub address: String,
     pub pumps: HashMap<String, bool>, // puerto, activo
@@ -37,7 +39,7 @@ pub struct Pump {
     pub election: Option<LeaderElection>,
     pub last_election: Option<Instant>,
     pub self_addr: Option<Addr<Pump>>,
-    //TODO admin regional
+    regional_admin_addr: String,
 }
 
 impl Actor for Pump {
@@ -50,6 +52,7 @@ impl Pump {
         pumps: HashMap<String, bool>,
         _leader_assigned: bool,
         _leader_addr: Option<Addr<Pump>>,
+        regional_admin_addr: String,
     ) -> Self {
         Self {
             address: String::new(),
@@ -67,6 +70,7 @@ impl Pump {
             listener_started: false,
             election: None,
             last_election: None,
+            regional_admin_addr,
         }
     }
 
@@ -74,12 +78,14 @@ impl Pump {
         leader_assigned: bool,
         leader_handle: Option<Addr<Pump>>,
         bind_addr: String,
+        regional_admin_addr: String,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
                 HashMap::new(),
-                leader_assigned.clone(),
-                leader_handle.clone(),
+                leader_assigned,
+                leader_handle,
+                regional_admin_addr.clone(),
             );
 
             pump.address = bind_addr.clone();
@@ -191,7 +197,7 @@ impl Pump {
         let expense = common::message::Expense {
             company_id: request.company_id,
             card_id: request.card_id,
-            total: (request.liters as f64) * PRICEPERLITER,
+            total: request.liters * PRICEPERLITER,
             date: "2025-11-21".to_string(),
         };
 
@@ -237,7 +243,7 @@ impl Pump {
                 proto,
                 card_addr_str,
                 leader_opt,
-                self.leader_port.clone(),
+                self.leader_port,
                 self.election.as_ref(),
             )
             .await
@@ -255,6 +261,7 @@ impl Pump {
         Ok(())
     }
 
+    #[allow(dead_code)]
     async fn send_message_to_lider(pump: Addr<Pump>, msg: Expense) -> Result<bool, String> {
         match pump.send(msg).await {
             Ok(ack) => Ok(ack),
@@ -355,14 +362,14 @@ impl Pump {
                 match evt {
                     LeaderEvent::Coordinator(id) => {
                         for (_port, addr) in addrs.iter() {
-                            let _ = addr.do_send(SetLeader {
+                            addr.do_send(SetLeader {
                                 leader_port: id as u32,
                             });
                         }
                     }
                     LeaderEvent::Election(id) => {
                         for (_port, addr) in addrs.iter() {
-                            let _ = addr.do_send(Election {
+                            addr.do_send(Election {
                                 sender_port: id as u32,
                             });
                         }
@@ -393,6 +400,7 @@ impl Pump {
         crash_info!("Pump {} simulated crash - resetting state", self.address);
     }
 
+    #[allow(clippy::no_effect)]
     fn should_ignore_election(&mut self, msg: &Election) -> bool {
         // Special case: sender_port = 0 indicates leader failure detection
         if msg.sender_port == 0 {
@@ -440,17 +448,20 @@ impl Pump {
     }
 
     /// Check if election is too recent to prevent spam
+    #[allow(clippy::no_effect)]
     fn is_election_too_recent(&mut self) -> bool {
         let now = Instant::now();
-        if let Some(last) = self.last_election {
-            if now.duration_since(last).as_millis() < 500 {
-                election_debug!(
-                    "Ignoring rapid Election trigger ({} ms)",
-                    now.duration_since(last).as_millis()
-                );
-                true;
-            }
+
+        if let Some(last) = self.last_election
+            && now.duration_since(last).as_millis() < 500
+        {
+            election_debug!(
+                "Ignoring rapid Election trigger ({} ms)",
+                now.duration_since(last).as_millis()
+            );
+            true;
         }
+
         self.last_election = Some(now);
         false
     }
@@ -494,6 +505,7 @@ impl Pump {
             .unwrap_or(0) as usize
     }
 
+    #[allow(dead_code)]
     fn start_expense_timeout(&mut self, ctx: &mut Context<Self>) {
         if !self.buffered_expenses_pump.is_empty() {
             ctx.run_later(Duration::from_secs(5), |act, _ctx| {
@@ -652,7 +664,7 @@ impl Handler<TcpFuelRequest> for Pump {
                     {
                         election_info!("Leader unavailable! Pump {} triggering election", my_port);
                         for (_port, addr) in addr_pumps.iter() {
-                            let _ = addr.do_send(Election {
+                            addr.do_send(Election {
                                 sender_port: 0, // Special value indicating leader failure
                             });
                         }
@@ -735,11 +747,11 @@ impl Handler<SetLeader> for Pump {
             return;
         }
 
-        if let Some(current_port) = self.leader_port {
-            if current_port == msg.leader_port {
-                election_debug!("Same leader {} being set again, ignoring", msg.leader_port);
-                return;
-            }
+        if let Some(current_port) = self.leader_port
+            && current_port == msg.leader_port
+        {
+            election_debug!("Same leader {} being set again, ignoring", msg.leader_port);
+            return;
         }
 
         leader_info!(
@@ -894,14 +906,14 @@ impl Handler<Expense> for Pump {
         );
         self.mailbox_expenses_lider.push_back(msg.clone());
 
-        if let Some(pump_addr) = self.addr_pumps.get(&(msg.company_id as u32)) {
+        if let Some(pump_addr) = self.addr_pumps.get(&msg.company_id) {
             let confirmation = ExpenseConfirmed {
                 pump_id: self.get_my_id(),
-                state: self.mailbox_expenses_lider.len() % 2 == 0,
+                state: self.mailbox_expenses_lider.len().is_multiple_of(2),
             };
-            let _ = pump_addr.do_send(confirmation);
+            pump_addr.do_send(confirmation);
         }
 
-        return true;
+        true
     }
 }

@@ -193,6 +193,7 @@ dependencies = [
  "actix-rt",
  "actix_async_handler",
  "colored",
+ "erased-serde",
  "log",
  "num-derive",
  "num-traits",
@@ -286,6 +287,17 @@ dependencies = [
  "env_filter",
  "jiff",
  "log",
+]
+
+[[package]]
+name = "erased-serde"
+version = "0.4.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "89e8918065695684b2b0702da20382d5ae6065cf3327bc2d6436bd49a71ce9f3"
+dependencies = [
+ "serde",
+ "serde_core",
+ "typeid",
 ]
 
 [[package]]
@@ -650,8 +662,11 @@ dependencies = [
  "actix",
  "actix-rt",
  "actix_async_handler",
+ "bytes",
  "common",
  "company",
+ "env_logger 0.11.8",
+ "log",
  "serde",
  "serde_json",
  "tokio",
@@ -841,6 +856,12 @@ dependencies = [
  "pin-project-lite",
  "tokio",
 ]
+
+[[package]]
+name = "typeid"
+version = "1.0.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "bc7d623258602320d5c55d1bc22793b57daff0ec7efc270ea7d55ce1d5f5471c"
 
 [[package]]
 name = "unicode-ident"
