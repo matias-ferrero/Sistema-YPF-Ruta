@@ -3,8 +3,6 @@ use crate::*;
 #[allow(unused_imports)]
 use common::{crash_info, election_info, fuel_info, leader_info};
 
-use crate::TestNetwork;
-
 #[tokio::test]
 async fn test_expense_recovery_basic() {
     let _ = env_logger::builder()

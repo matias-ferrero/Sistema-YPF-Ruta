@@ -17,7 +17,6 @@ use common::{
 
 use quinn::{Endpoint, RecvStream, ServerConfig};
 use rand::Rng;
-use rand::rngs::SmallRng;
 use rustls::{Certificate, PrivateKey};
 
 use actix::AsyncContext;
@@ -153,7 +152,7 @@ impl Pump {
                             connection.remote_address()
                         );
 
-                        while let Some(stream) = connection.accept_uni().await.ok() {
+                        while let Ok(stream) = connection.accept_uni().await {
                             tokio::spawn(Pump::handle_quic_stream(stream, pump.clone()));
                         }
                     }
@@ -620,15 +619,6 @@ impl Pump {
         }
     }
 
-    /// Reset leader state when leader failure is detected
-    fn reset_leader_state(&mut self) {
-        self.leader_assigned = false;
-        self.leader_addr = None;
-        self.leader_port = None;
-        self.is_leader = false;
-        self.election = None;
-    }
-
     /// Get this pump's ID for comparison in Bully algorithm
     fn get_my_id(&self) -> usize {
         self.address
@@ -686,7 +676,7 @@ impl Pump {
 
         for (port, addr) in self.addr_pumps.iter() {
             // Skip sending to self since we're about to stop
-            if *port != self.get_port() as u32 {
+            if *port != self.get_port() {
                 let election_msg = Election {
                     sender_port: 0, // Special value indicating leader failure
                 };
@@ -765,7 +755,7 @@ impl Pump {
                         );
 
                         // Handle pump-to-pump streams
-                        while let Some(stream) = connection.accept_uni().await.ok() {
+                        while let Ok(stream) = connection.accept_uni().await {
                             tokio::spawn(Pump::handle_pump_quic_stream(stream, pump.clone()));
                         }
                     }
@@ -864,9 +854,12 @@ impl Pump {
         election_debug!("Sending QUIC message to pump {}", target_quic_addr);
 
         // Create client endpoint
-        let mut endpoint = Endpoint::client("0.0.0.0:0".parse().unwrap())
-            .map_err(|e| format!("Failed to create client endpoint: {}", e))?;
+        let bind_addr = "0.0.0.0:0"
+            .parse()
+            .map_err(|e| format!("Invalid bind address: {}", e))?;
 
+        let mut endpoint = Endpoint::client(bind_addr)
+            .map_err(|e| format!("Failed to create client endpoint: {}", e))?;
         let client_config = rustls::ClientConfig::builder()
             .with_safe_defaults()
             .with_custom_certificate_verifier(std::sync::Arc::new(SkipServerVerification))
@@ -877,8 +870,12 @@ impl Pump {
         )));
 
         // Connect and send
+        let target_socket_addr = target_quic_addr
+            .parse()
+            .map_err(|e| format!("Invalid target address {}: {}", target_quic_addr, e))?;
+
         let connection = endpoint
-            .connect(target_quic_addr.parse().unwrap(), "localhost")
+            .connect(target_socket_addr, "localhost")
             .map_err(|e| format!("Failed to connect: {}", e))?
             .await
             .map_err(|e| format!("Connection failed: {}", e))?;
@@ -985,7 +982,6 @@ impl Pump {
             }
             None => {
                 error!(" Cannot recover expenses: no leader address available");
-                return;
             }
         }
     }
@@ -1303,7 +1299,7 @@ impl Handler<ExpenseConfirmed> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: ExpenseConfirmed, _ctx: &mut Self::Context) -> Self::Result {
-        if msg.pump_id == self.get_my_id() as usize {
+        if msg.pump_id == self.get_my_id() {
             fuel_info!(" Expense confirmed by leader - clearing pending");
             self.buffered_expenses_pump.clear();
         }
@@ -1330,39 +1326,37 @@ impl Handler<Expense> for Pump {
 
             fuel_info!("Leader {} processing expense: ${}", self.address, msg.total);
             self.mailbox_expenses_lider.push_back(msg.clone());
-            return true;
+            true
+        } else if let Some(leader_port) = self.leader_port {
+            let leader_address = format!("127.0.0.1:{}", leader_port);
+            let msg_clone = msg.clone();
+
+            let should_crash = {
+                let mut rng = rand::rng();
+                rng.random_bool(0.08)
+            };
+
+            tokio::spawn(async move {
+                let pump_msg = PumpMessage::Expense(msg_clone);
+
+                if should_crash {
+                    error!("CRASH during QUIC send to {}", leader_address);
+                    return;
+                }
+
+                match Self::send_quic_message_to_pump(&leader_address, pump_msg).await {
+                    Ok(()) => {
+                        fuel_info!("Expense forwarded to leader via QUIC");
+                    }
+                    Err(e) => {
+                        error!("Failed to send expense via QUIC: {}", e);
+                    }
+                }
+            });
+            true
         } else {
-            if let Some(leader_port) = self.leader_port {
-                let leader_address = format!("127.0.0.1:{}", leader_port);
-                let msg_clone = msg.clone();
-
-                let should_crash = {
-                    let mut rng = rand::rng();
-                    rng.random_bool(0.08)
-                };
-
-                tokio::spawn(async move {
-                    let pump_msg = PumpMessage::Expense(msg_clone);
-
-                    if should_crash {
-                        error!("CRASH during QUIC send to {}", leader_address);
-                        return;
-                    }
-
-                    match Self::send_quic_message_to_pump(&leader_address, pump_msg).await {
-                        Ok(()) => {
-                            fuel_info!("Expense forwarded to leader via QUIC");
-                        }
-                        Err(e) => {
-                            error!("Failed to send expense via QUIC: {}", e);
-                        }
-                    }
-                });
-                true
-            } else {
-                error!("No leader to forward expense to");
-                false
-            }
+            error!("No leader to forward expense to");
+            false
         }
     }
 }
