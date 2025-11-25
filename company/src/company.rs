@@ -125,8 +125,7 @@ impl CompanyHandler {
                     }
 
                     MsgType::CheckExpenses => {
-                        let date = payload["date"].as_str().unwrap_or("").to_string();
-                        addr.do_send(CheckExpenses { date });
+                        addr.do_send(CheckExpenses);
                     }
 
                     _ => {
@@ -218,15 +217,9 @@ impl CompanyHandler {
     pub fn get_all_expenses(&self) -> Vec<Expense> {
         let mut consolidated_expenses: Vec<Expense> = Vec::new();
 
-        // 1. Iterar sobre todas las tarjetas
         for card in self.cards.values() {
-            // 2. Crear un iterador que clona cada Expense
-            // .iter() -> &Expense
-            // .cloned() -> Expense (mueve una copia)
             let cloned_expenses = card.gastos_recientes.iter().cloned();
 
-            // 3. Concatenar: Añadir todos los elementos del iterador al vector
-            // Esto es generalmente más eficiente que hacer push() repetidamente.
             consolidated_expenses.extend(cloned_expenses);
         }
         consolidated_expenses
@@ -239,7 +232,7 @@ impl CompanyHandler {
             return Err(format!("Amount of transaction invalid: {}", amount));
         }
 
-        // Si la tarjeta no existe, la creamos automáticamente
+        // if card is not registered, register it automatically
         let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
             Card {
                 saldo_actual: self.balance, // o 0, según lógica
@@ -376,13 +369,10 @@ impl Handler<EstablishCarBalance> for CompanyHandler {
 impl Handler<CheckExpenses> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: CheckExpenses, ctx: &mut Self::Context) {
-        let date = msg.date;
-
-        let gastos_filtrados: Vec<_> = self
+    fn handle(&mut self, _msg: CheckExpenses, ctx: &mut Self::Context) {
+        let gastos: Vec<_> = self
             .get_all_expenses()
             .into_iter()
-            .filter(|g| g.date.contains(&date))
             .map(|g| {
                 serde_json::json!({
                     "card_id": g.card_id,
@@ -394,8 +384,7 @@ impl Handler<CheckExpenses> for CompanyHandler {
             .collect();
 
         let payload = serde_json::json!({
-            "date": date,
-            "gastos": gastos_filtrados,
+            "gastos": gastos,
         });
 
         self.send_msg(ctx, MsgType::CheckExpenses, &payload);

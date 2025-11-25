@@ -225,6 +225,4 @@ pub struct EstablishCarBalance {
 #[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
-pub struct CheckExpenses {
-    pub date: String,
-}
+pub struct CheckExpenses;

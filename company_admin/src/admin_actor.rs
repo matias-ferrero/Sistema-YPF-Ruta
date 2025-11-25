@@ -182,11 +182,7 @@ impl Handler<EstablishCarBalance> for CompanyAdminActor {
 impl Handler<CheckExpenses> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: CheckExpenses, ctx: &mut Self::Context) {
-        self.send_json(
-            ctx,
-            MsgType::CheckExpenses,
-            serde_json::json!({ "date": msg.date }),
-        );
+    fn handle(&mut self, _msg: CheckExpenses, ctx: &mut Self::Context) {
+        self.send_json(ctx, MsgType::CheckExpenses, serde_json::json!({}));
     }
 }

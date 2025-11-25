@@ -64,8 +64,7 @@ impl CompanyAdminClient {
                     });
                 }
                 "5" => {
-                    let date = self.input_string("Fecha: ")?;
-                    actor_addr.do_send(CheckExpenses { date });
+                    actor_addr.do_send(CheckExpenses);
                 }
                 "0" => {
                     println!("Saliendo...");
@@ -100,7 +99,7 @@ impl CompanyAdminClient {
         println!("2. Cargar saldo");
         println!("3. Chequear límite de tarjeta");
         println!("4. Establecer saldo tarjeta");
-        println!("5. Visualizar gastos de determinada Fecha");
+        println!("5. Visualizar Gastos Recientes");
         println!("0. Salir");
 
         print!("Opción: ");
