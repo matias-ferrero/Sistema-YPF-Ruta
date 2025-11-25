@@ -75,9 +75,9 @@ impl RegionalAdminConnectionActor {
                                 },
                                 MsgType::PaymentProcessed => {
                                     match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await {
-                                        Ok(CompanyMessage::PaymentProcessed { pump_address, expense }) => {
+                                        Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted}) => {
                                             debug!("Received PaymentProcessed from {}: {:?}", pump_address, expense);
-                                            let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense);
+                                            let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
                                             admin_addr.do_send(payment_processed);
                                         }
                                         Err(e) => {

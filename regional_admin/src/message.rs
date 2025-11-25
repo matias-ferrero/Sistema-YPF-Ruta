@@ -47,13 +47,15 @@ impl PumpExpense {
 pub struct CompanyPaymentProcessed {
     pub gas_pump_address: String,
     pub expense: Expense,
+    pub accepted: bool,
 }
 
 impl CompanyPaymentProcessed {
-    pub fn new(gas_pump_address: String, expense: Expense) -> Self {
+    pub fn new(gas_pump_address: String, expense: Expense, accepted: bool) -> Self {
         Self {
             gas_pump_address,
             expense,
+            accepted,
         }
     }
 }
@@ -63,5 +65,13 @@ impl CompanyPaymentProcessed {
 #[rtype(result = "()")]
 pub struct StoreCompanyConnection {
     pub company_id: u32,
+    pub connection: Addr<RegionalAdminConnectionActor>,
+}
+
+#[allow(dead_code)]
+#[derive(Message, Debug)]
+#[rtype(result = "()")]
+pub struct PumpConnection {
+    pub pump_address: String,
     pub connection: Addr<RegionalAdminConnectionActor>,
 }

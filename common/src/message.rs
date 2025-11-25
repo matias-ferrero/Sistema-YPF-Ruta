@@ -37,6 +37,13 @@ impl MsgType {
 }
 
 /*
+----------------------------------------------
+              PROTOCOL MESSAGES
+----------------------------------------------
+*/
+
+/*-------------------CARD MESSAGES------------------------------- */
+/*
  * Common request data structure for protocol messages.
  */
 #[allow(dead_code)]
@@ -46,12 +53,6 @@ pub struct FuelRequestData {
     pub card_id: u32,
     pub liters: u32,
 }
-
-/*
-----------------------------------------------
-              PROTOCOL MESSAGES
-----------------------------------------------
-*/
 
 /*
  * Messages used in the TCP protocol between GasPump and Card.
@@ -89,6 +90,7 @@ pub enum CompanyMessage {
     PaymentProcessed {
         pump_address: String,
         expense: Expense,
+        accepted: bool,
     },
 }
 
@@ -223,6 +225,4 @@ pub struct EstablishCarBalance {
 #[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
-pub struct CheckExpenses {
-    pub date: String,
-}
+pub struct CheckExpenses;

@@ -1,4 +1,3 @@
-//use crate::message::Election;
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{
