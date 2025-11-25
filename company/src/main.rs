@@ -4,10 +4,9 @@ use log::info;
 
 #[actix_rt::main]
 async fn main() {
+    env_logger::init();
     info!("[SERVER] Starting system...");
-
     let server = Server::new(format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT).as_str());
-
     info!("[SERVER] Listener initializated. Press Ctrl+C to stop.");
 
     actix_rt::spawn(async move {

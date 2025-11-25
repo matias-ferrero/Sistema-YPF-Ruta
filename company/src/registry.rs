@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use crate::company::CompanyHandler;
 
-pub type CompanyId = String;
+pub type CompanyId = u32;
 
 pub struct RegistryActor {
     companies: HashMap<CompanyId, Addr<CompanyHandler>>,
@@ -48,7 +48,7 @@ impl Handler<RegisterCompany> for RegistryActor {
 
     fn handle(&mut self, msg: RegisterCompany, _ctx: &mut Self::Context) {
         info!("[REGISTRY] Registering company {}", msg.company_id);
-        self.companies.insert(msg.company_id.clone(), msg.addr);
+        self.companies.insert(msg.company_id, msg.addr);
     }
 }
 

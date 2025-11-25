@@ -12,9 +12,15 @@ use crate::registry::{RegisterCompany, RegistryActor};
 use common::message::*;
 use common::tcp_protocol::TCPProtocol;
 
+#[derive(Message)]
+#[rtype(result = "bool")]
+pub struct ProcessPumpExpense {
+    pub expense: Expense,
+}
+
 #[allow(dead_code)]
 pub struct CompanyHandler {
-    company_id: String,
+    company_id: u32,
     reader: Option<OwnedReadHalf>,
     writer: Option<OwnedWriteHalf>,
     registry: Addr<RegistryActor>,
@@ -38,22 +44,22 @@ impl CompanyHandler {
         #[allow(clippy::collapsible_if)]
         if let Ok(data) = std::fs::read_to_string(&path) {
             if let Ok(state) = serde_json::from_str::<CompanyStateData>(&data) {
-                info!("[CompanyHandler {}] Estado cargado desde JSON.", company_id);
+                info!("[CompanyHandler {}] State persisted by JSON.", company_id);
                 balance = state.balance;
                 cards = state.cards;
             }
         }
 
         registry.do_send(RegisterCompany {
-            company_id: company_id.clone(),
+            company_id: company_id.parse::<u32>().unwrap_or(0),
             addr: ctx.address(),
         });
 
         let (reader, writer) = stream.into_split();
-        info!("[CompanyHandler {}] Empresa conectada!", company_id);
+        info!("[CompanyHandler {}] Company connected!", company_id);
 
         CompanyHandler {
-            company_id,
+            company_id: company_id.parse::<u32>().unwrap_or(0),
             reader: Some(reader),
             writer: Some(writer),
             registry,
@@ -68,7 +74,7 @@ impl CompanyHandler {
         let serialized = serde_json::to_string_pretty(&state).unwrap();
 
         self.persistence.do_send(PersistCompanyState {
-            company_id: self.company_id.clone(),
+            company_id: self.company_id,
             json_state: serialized,
         });
     }
@@ -81,8 +87,8 @@ impl CompanyHandler {
             loop {
                 let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
                     Ok(t) => t,
-                    Err(e) => {
-                        error!("read error: {}", e);
+                    Err(_) => {
+                        //error!("read error: {}", e);
                         addr.do_send(Disconnect);
                         break;
                     }
@@ -209,14 +215,14 @@ impl CompanyHandler {
         }
     }
 
-    pub fn get_all_expenses(&self) -> Vec<Gasto> {
-        let mut consolidated_expenses: Vec<Gasto> = Vec::new();
+    pub fn get_all_expenses(&self) -> Vec<Expense> {
+        let mut consolidated_expenses: Vec<Expense> = Vec::new();
 
         // 1. Iterar sobre todas las tarjetas
         for card in self.cards.values() {
-            // 2. Crear un iterador que clona cada Gasto
-            // .iter() -> &Gasto
-            // .cloned() -> Gasto (mueve una copia)
+            // 2. Crear un iterador que clona cada Expense
+            // .iter() -> &Expense
+            // .cloned() -> Expense (mueve una copia)
             let cloned_expenses = card.gastos_recientes.iter().cloned();
 
             // 3. Concatenar: Añadir todos los elementos del iterador al vector
@@ -226,26 +232,24 @@ impl CompanyHandler {
         consolidated_expenses
     }
 
-    pub fn process_transaction(&mut self, new_gasto: Gasto) -> Result<(), String> {
-        let amount = new_gasto.monto;
+    pub fn process_transaction(&mut self, new_gasto: Expense) -> Result<(), String> {
+        let amount = new_gasto.total;
 
         if amount == 0 || amount > self.balance {
-            return Err(format!("Monto de la transacción inválido: {}", amount));
+            return Err(format!("Amount of transaction invalid: {}", amount));
         }
 
-        let card = match self.cards.get_mut(&new_gasto.card_id) {
-            Some(card) => card,
-            None => {
-                return Err(format!(
-                    "Tarjeta ID {} no encontrada para procesar el gasto.",
-                    new_gasto.card_id
-                ));
+        // Si la tarjeta no existe, la creamos automáticamente
+        let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
+            Card {
+                saldo_actual: self.balance, // o 0, según lógica
+                gastos_recientes: Vec::new(),
             }
-        };
+        });
 
         if card.saldo_actual < amount {
             return Err(format!(
-                "Limite superado! No podes gastar mas de {}.",
+                "Limit reached! You can't spend more than {} !",
                 card.saldo_actual
             ));
         }
@@ -269,7 +273,7 @@ impl Actor for CompanyHandler {
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         info!(
-            "[CompanyHandler {}] Actor stopped. Final Balance: {}. Cards: {}.",
+            "[CompanyHandler {}] Actor stopped! Final Balance: {}. Cards: {}.",
             self.company_id,
             self.balance,
             self.cards.len()
@@ -286,7 +290,7 @@ impl Handler<Disconnect> for CompanyHandler {
 
     fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
         debug!(
-            "[CompanyHandler {}] Cliente desconectado! Cerrando actor...",
+            "[CompanyHandler {}] Client disconnected! Closing actor...",
             self.company_id
         );
         ctx.stop();
@@ -378,13 +382,13 @@ impl Handler<CheckExpenses> for CompanyHandler {
         let gastos_filtrados: Vec<_> = self
             .get_all_expenses()
             .into_iter()
-            .filter(|g| g.timestamp.contains(&date))
+            .filter(|g| g.date.contains(&date))
             .map(|g| {
                 serde_json::json!({
                     "card_id": g.card_id,
-                    "descripcion": g.descripcion,
-                    "monto": g.monto,
-                    "timestamp": g.timestamp
+                    "company_id": g.company_id,
+                    "monto": g.total,
+                    "date": g.date
                 })
             })
             .collect();
@@ -395,5 +399,156 @@ impl Handler<CheckExpenses> for CompanyHandler {
         });
 
         self.send_msg(ctx, MsgType::CheckExpenses, &payload);
+    }
+}
+
+impl Handler<ProcessPumpExpense> for CompanyHandler {
+    type Result = bool;
+
+    fn handle(&mut self, msg: ProcessPumpExpense, _ctx: &mut Self::Context) -> Self::Result {
+        let result = self.process_transaction(msg.expense);
+        result.is_ok()
+    }
+}
+
+// ==========================================
+// ==========      TESTS      ===============
+// ==========================================
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Debug)]
+    #[allow(dead_code)]
+    pub struct CompanyHandlerTesting {
+        pub company_id: u32,
+        pub balance: u32,
+        pub cards: std::collections::HashMap<u32, Card>,
+    }
+
+    impl CompanyHandlerTesting {
+        pub fn process_transaction(&mut self, new_gasto: Expense) -> Result<(), String> {
+            let amount = new_gasto.total;
+
+            if amount == 0 || amount > self.balance {
+                return Err(format!("Amount of transaction invalid: {}", amount));
+            }
+
+            // Si la tarjeta no existe, la creamos automáticamente
+            let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
+                Card {
+                    saldo_actual: self.balance, // o 0, según lógica
+                    gastos_recientes: Vec::new(),
+                }
+            });
+
+            if card.saldo_actual < amount {
+                return Err(format!(
+                    "Limit reached! You can't spend more than {} !",
+                    card.saldo_actual
+                ));
+            }
+
+            card.saldo_actual -= amount;
+            self.balance -= amount;
+            card.gastos_recientes.push(new_gasto);
+
+            Ok(())
+        }
+    }
+
+    fn make_handler(balance: u32, cards: HashMap<u32, Card>) -> CompanyHandlerTesting {
+        CompanyHandlerTesting {
+            company_id: 1,
+            balance,
+            cards,
+        }
+    }
+
+    fn mk_expense(card: u32, total: u32) -> Expense {
+        Expense {
+            card_id: card,
+            company_id: 1,
+            total,
+            date: "2024-01-01".to_string(),
+        }
+    }
+
+    #[test]
+    fn test_transaction_success() {
+        let mut handler = make_handler(
+            1000,
+            HashMap::from([(
+                10,
+                Card {
+                    saldo_actual: 500,
+                    gastos_recientes: vec![],
+                },
+            )]),
+        );
+
+        let res = handler.process_transaction(mk_expense(10, 200));
+        assert!(res.is_ok());
+
+        assert_eq!(handler.balance, 800);
+        assert_eq!(handler.cards[&10].saldo_actual, 300);
+        assert_eq!(handler.cards[&10].gastos_recientes.len(), 1);
+    }
+
+    #[test]
+    fn test_transaction_creates_card_if_missing() {
+        let mut handler = make_handler(1000, HashMap::new());
+
+        let res = handler.process_transaction(mk_expense(55, 100));
+        assert!(res.is_ok());
+
+        assert!(handler.cards.contains_key(&55));
+        let card = &handler.cards[&55];
+
+        assert_eq!(handler.balance, 900);
+        assert_eq!(card.saldo_actual, 900); // 1000 - 100
+        assert_eq!(card.gastos_recientes.len(), 1);
+    }
+
+    #[test]
+    fn test_transaction_limit_exceeded() {
+        let mut handler = make_handler(
+            1000,
+            HashMap::from([(
+                3,
+                Card {
+                    saldo_actual: 50,
+                    gastos_recientes: vec![],
+                },
+            )]),
+        );
+
+        let res = handler.process_transaction(mk_expense(3, 200));
+
+        assert!(res.is_err());
+        assert_eq!(
+            res.unwrap_err(),
+            "Limit reached! You can't spend more than 50 !"
+        );
+    }
+
+    #[test]
+    fn test_transaction_global_balance_insufficient() {
+        let mut handler = make_handler(100, HashMap::new());
+
+        let res = handler.process_transaction(mk_expense(9, 200));
+
+        assert!(res.is_err());
+        assert_eq!(res.unwrap_err(), "Amount of transaction invalid: 200");
+    }
+
+    #[test]
+    fn test_transaction_amount_zero_invalid() {
+        let mut handler = make_handler(1000, HashMap::new());
+
+        let res = handler.process_transaction(mk_expense(7, 0));
+
+        assert!(res.is_err());
+        assert_eq!(res.unwrap_err(), "Amount of transaction invalid: 0");
     }
 }

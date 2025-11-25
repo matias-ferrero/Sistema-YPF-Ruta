@@ -1,17 +1,10 @@
 use std::collections::HashMap;
 
 use actix::prelude::*;
+use common::message::Expense;
 use log::{debug, info};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Gasto {
-    pub descripcion: String,
-    pub card_id: u32,
-    pub monto: u32,
-    pub timestamp: String, // could be chrono::DateTime
-}
 
 // ----------------------------------------------------
 // Struct for represent a Card
@@ -19,8 +12,8 @@ pub struct Gasto {
 // ----------------------------------------------------
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Card {
-    pub saldo_actual: u32,            // El saldo disponible de la tarjeta
-    pub gastos_recientes: Vec<Gasto>, // Lista de gastos asociados a esta tarjeta
+    pub saldo_actual: u32,              // El saldo disponible de la tarjeta
+    pub gastos_recientes: Vec<Expense>, // Lista de gastos asociados a esta tarjeta
 }
 
 #[derive(Serialize, Deserialize)]
@@ -38,7 +31,7 @@ impl CompanyStateData {
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct PersistCompanyState {
-    pub company_id: String,
+    pub company_id: u32,
     pub json_state: String,
 }
 
