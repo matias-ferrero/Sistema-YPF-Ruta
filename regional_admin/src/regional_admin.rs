@@ -6,7 +6,9 @@ use std::collections::HashMap;
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::connection_actor::{RegionalAdminConnectionActor, SendToClient};
-use crate::message::{CompanyPaymentProcessed, PumpExpense, StoreCompanyConnection};
+use crate::message::{
+    CompanyPaymentProcessed, PumpConnection, PumpExpense, StoreCompanyConnection,
+};
 
 /*
  * RegionalAdmin Actor:
@@ -58,12 +60,17 @@ impl RegionalAdmin {
                     Ok((stream, peer_address)) => {
                         debug!("New gas pump connection accepted from: {}", peer_address);
                         let (reader, writer) = stream.into_split();
-                        RegionalAdminConnectionActor::start(
+                        let conn_actor = RegionalAdminConnectionActor::start(
                             reader,
                             writer,
                             admin_addr.clone(),
                             peer_address.to_string(),
                         );
+
+                        admin_addr.do_send(PumpConnection {
+                            pump_address: peer_address.to_string(),
+                            connection: conn_actor,
+                        });
                     }
                     Err(e) => {
                         error!("Failed to accept connection: {}", e);
@@ -142,12 +149,22 @@ impl Actor for RegionalAdmin {
 
     fn started(&mut self, ctx: &mut Self::Context) {
         debug!("RegionalAdmin actor started (ID: {})", self.id);
-        self.start_pump_listener(ctx);
         self.connect_to_company_leader(ctx);
+        self.start_pump_listener(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
         debug!("RegionalAdmin actor stopped");
+    }
+}
+
+impl Handler<PumpConnection> for RegionalAdmin {
+    type Result = ();
+
+    fn handle(&mut self, msg: PumpConnection, _ctx: &mut Self::Context) -> Self::Result {
+        debug!("Storing connection for new pump: {}", msg.pump_address);
+        self.pump_connections
+            .insert(msg.pump_address.clone(), msg.connection);
     }
 }
 
@@ -174,24 +191,15 @@ impl Handler<PumpExpense> for RegionalAdmin {
             msg.expense.date
         );
 
-        if let Some(conn_addr) = msg.connection_actor {
-            self.pump_connections
-                .insert(msg.pump_address.clone(), conn_addr);
-            debug!("Stored connection for pump: {}", msg.pump_address);
-        } else {
-            error!(
-                "PumpExpense received without connection_actor from pump: {}",
-                msg.pump_address
-            );
-        }
-
         let company_id = msg.expense.company_id;
         if let Some(company_conn) = self.company_connections.get(&company_id) {
             let regional_msg = RegionalAdminMessage::PumpExpense {
                 pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
             };
+
             company_conn.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
+
             debug!(
                 "Forwarded expense from pump '{}' to company {}",
                 msg.pump_address, company_id

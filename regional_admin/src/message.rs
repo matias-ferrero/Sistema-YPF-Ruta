@@ -67,3 +67,11 @@ pub struct StoreCompanyConnection {
     pub company_id: u32,
     pub connection: Addr<RegionalAdminConnectionActor>,
 }
+
+#[allow(dead_code)]
+#[derive(Message, Debug)]
+#[rtype(result = "()")]
+pub struct PumpConnection {
+    pub pump_address: String,
+    pub connection: Addr<RegionalAdminConnectionActor>,
+}

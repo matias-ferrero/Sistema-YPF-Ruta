@@ -682,17 +682,14 @@ impl Handler<Election> for Pump {
     fn handle(&mut self, msg: Election, _ctx: &mut Self::Context) -> Self::Result {
         //new
         if self.addr_pumps.is_empty() {
-            election_info!(
-                "❌ Pump {} not ready for election - deferring",
-                self.address
-            );
+            election_info!("Pump {} not ready for election - deferring", self.address);
 
             // Defer the message until ready
             let msg_copy = msg.clone(); // Ensure Election derives Clone
             use actix::AsyncContext; // Import AsyncContext to use run_later
             _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
                 if !act.addr_pumps.is_empty() {
-                    election_info!("🔄 Retrying deferred Election for pump {}", act.address);
+                    election_info!("Retrying deferred Election for pump {}", act.address);
                     let _ = ctx.address().try_send(msg_copy);
                 } else {
                     error!("Pump {} still not ready after defer", act.address);
