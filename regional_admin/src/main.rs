@@ -1,10 +1,18 @@
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
+use log::error;
 use std::env;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+pub mod connection_actor;
+pub mod message;
+pub mod regional_admin;
+use actix::Actor;
 
-#[tokio::main]
+use common::constants::{ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT};
+
+use crate::regional_admin::RegionalAdmin;
+
+#[actix_rt::main]
 async fn main() {
+    env_logger::init();
+
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
@@ -12,48 +20,27 @@ async fn main() {
         return;
     }
 
-    let regional_id = &args[1];
-    let addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
-
-    println!("[REG ADMIN] Conectandose a {}", addr);
-
-    let stream = match TcpStream::connect(addr).await {
-        Ok(s) => {
-            println!("[REG ADMIN] Conectado!");
-            s
-        }
-        Err(e) => {
-            eprintln!("[REG ADMIN] Error al conectar: {}", e);
+    let regional_id: u32 = match args[1].parse() {
+        Ok(id) => id,
+        Err(_) => {
+            error!("Error: Regional ID must be a valid number");
             return;
         }
     };
 
-    // split de stream en reader + writer
-    let (reader, mut writer) = stream.into_split();
-    let mut reader = BufReader::new(reader);
+    let port = REGIONAL_ADMIN_PORT + regional_id;
+    let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
-    // primero se envia solo el msj "REGIONAL"
-    // luego se envia el regional_id
-    let msg = format!("REGIONAL {}\n", regional_id);
-    writer.write_all(msg.as_bytes()).await.unwrap();
-    writer.flush().await.unwrap();
+    println!("Iniciando RegionalAdmin en {}", listen_addr);
 
-    println!("[REG ADMIN] Enviado regional_id inicial: {}", regional_id);
-    println!("[REG ADMIN] Esperando mensajes del servidor...");
+    // 1. Instanciar el actor con la dirección que necesita
+    let reg_admin = RegionalAdmin::new(regional_id, listen_addr.clone());
 
-    // luego, se lee indefinidamente cualquier respuesta del server
-    let mut line = String::new();
+    // 2. Iniciar el actor. Esto llama a `started()` internamente,
+    // que iniciará el listener de pumps y la conexión a Company Leader.
+    let _ = reg_admin.start();
 
-    loop {
-        line.clear();
-
-        let bytes = reader.read_line(&mut line).await.unwrap();
-
-        if bytes == 0 {
-            println!("[REG ADMIN] El servidor cerró la conexión.");
-            break;
-        }
-
-        println!("[SERVER response:] => {}", line.trim());
-    }
+    println!("Actix system running. Press Ctrl+C to stop.");
+    tokio::signal::ctrl_c().await.unwrap();
+    println!("Shutting down Actix system.");
 }
