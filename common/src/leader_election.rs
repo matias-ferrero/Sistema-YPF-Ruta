@@ -117,7 +117,7 @@ impl LeaderElection {
     }
 
     async fn run_actor(mut self, mut mailbox: UnboundedReceiver<LeaderMessage>) {
-        let mut got_ok = false;
+        let mut got_ok;
         let mut election_in_progress = false;
         let mut leader_elected = false;
 

@@ -1,5 +1,6 @@
-use crate::*;
 use common::{crash_info, election_info, leader_info};
+
+use crate::TestNetwork;
 
 #[tokio::test]
 async fn test_global_bully_algorithm() {

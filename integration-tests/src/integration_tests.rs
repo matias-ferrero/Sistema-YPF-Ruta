@@ -1,5 +1,6 @@
-use crate::*;
 use common::{crash_info, election_info, fuel_info, leader_info};
+
+use crate::TestNetwork;
 
 #[tokio::test]
 async fn test_complete_system_end_to_end() {
