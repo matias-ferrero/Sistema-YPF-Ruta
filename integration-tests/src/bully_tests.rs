@@ -1,5 +1,5 @@
 #[allow(unused_imports)]
-use crate::*;
+use crate::TestNetwork;
 #[allow(unused_imports)]
 use common::{crash_info, election_info, leader_info};
 

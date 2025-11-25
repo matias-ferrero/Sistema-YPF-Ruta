@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use actix::Addr;
+use common::message::Expense;
 
 use crate::pump::Pump;
 
@@ -81,4 +82,50 @@ impl actix::Message for Election {
 }
 impl actix::Message for Coordinator {
     type Result = ();
+}
+
+/// QUIC messages for pump-to-pump communication
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub enum PumpMessage {
+    /// Election message sent via QUIC
+    Election { sender_port: u32 },
+
+    /// Coordinator message sent via QUIC
+    Coordinator { sender_port: u32 },
+
+    /// Expense forwarding via QUIC
+    Expense(Expense),
+
+    /// Leader failure notification
+    LeaderFailure {
+        failed_leader_port: u32,
+        sender_port: u32,
+    },
+}
+
+/// QUIC connection request message
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct QuicConnectionRequest {
+    pub sender_port: u32,
+    pub connection_type: QuicConnectionType,
+    pub timestamp: u64,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub enum QuicConnectionType {
+    Election,
+    ExpenseForwarding,
+    Heartbeat,
+    StatusCheck,
+    Emergency,
+}
+
+/// QUIC response wrapper
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct QuicResponse<T> {
+    pub sender_port: u32,
+    pub success: bool,
+    pub data: Option<T>,
+    pub error_message: Option<String>,
+    pub timestamp: u64,
 }
