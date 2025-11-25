@@ -63,7 +63,7 @@ struct CompanyAdminActor {
 - `ChargeBalance { amount: u32 }`: Carga saldo en la cuenta de la empresa
 - `CheckLimit { card_id: String }`: Consulta el límite de una tarjeta específica
 - `EstablishCarBalance { card_id: String, amount: u32 }`: Establece el saldo de una tarjeta
-- `CheckExpenses { date: String }`: Consulta los gastos de una fecha específica
+- `CheckExpenses`: Consulta los gastos de la empresa (los de todas las tarjetas)
 - `TcpIncoming { msg_type: MsgType, payload: Value }`: Recibe respuestas del servidor vía TCP
 
 <img src="./docs/diagramas/FlujoAdministradorEmpresa.png">
@@ -95,7 +95,7 @@ struct CompanyHandler {
 - `ChargeBalance { amount: u32 }`: Incrementa el saldo de la empresa
 - `CheckLimit { card_id: String }`: Devuelve el límite/saldo de una tarjeta
 - `EstablishCarBalance { card_id: String, amount: u32 }`: Actualiza el saldo de una tarjeta
-- `CheckExpenses { date: String }`: Devuelve los gastos filtrados por fecha
+- `CheckExpenses`: Devuelve todos los gastos de la empresa (los de todas las tarjetas)
 - `Disconnect`: Cierra la conexión y detiene el actor
 
 <img src="./docs/diagramas/FlujoInicializacionEmpresaHandler.png">
@@ -225,17 +225,6 @@ struct Card {
 }
 ```
 
-**Gasto (en CompanyHandler):**
-Detalle de un gasto individual.
-```rust
-struct Gasto {
-    descripcion: String,
-    card_id: u32,
-    monto: u32,
-    timestamp: String,
-}
-```
-
 <img src="./docs/diagramas/FlujoRegistroGasto.png">
 
 *Figura: Diagrama de Flujo Registro Gasto.*
@@ -336,7 +325,7 @@ Cada mensaje TCP sigue este formato:
 - `ChargeBalance` (11): Cargar saldo
 - `CheckLimit` (12): Consultar límite de tarjeta
 - `EstablishCarBalance` (13): Establecer saldo de tarjeta
-- `CheckExpenses` (14): Consultar gastos
+- `CheckExpenses` (14): Consultar gastos de la empresa
 
 ### Formato de Mensajes QUIC (Elección de Líder)
 
