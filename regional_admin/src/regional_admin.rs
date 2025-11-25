@@ -218,6 +218,7 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
             let response = CompanyMessage::PaymentProcessed {
                 pump_address: msg.gas_pump_address.clone(),
                 expense: msg.expense.clone(),
+                accepted: msg.accepted,
             };
 
             conn_addr.do_send(SendToClient::new(MsgType::PaymentProcessed, response));

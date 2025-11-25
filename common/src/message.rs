@@ -90,6 +90,7 @@ pub enum CompanyMessage {
     PaymentProcessed {
         pump_address: String,
         expense: Expense,
+        accepted: bool,
     },
 }
 

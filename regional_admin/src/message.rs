@@ -47,13 +47,15 @@ impl PumpExpense {
 pub struct CompanyPaymentProcessed {
     pub gas_pump_address: String,
     pub expense: Expense,
+    pub accepted: bool,
 }
 
 impl CompanyPaymentProcessed {
-    pub fn new(gas_pump_address: String, expense: Expense) -> Self {
+    pub fn new(gas_pump_address: String, expense: Expense, accepted: bool) -> Self {
         Self {
             gas_pump_address,
             expense,
+            accepted,
         }
     }
 }
