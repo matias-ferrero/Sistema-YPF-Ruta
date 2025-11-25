@@ -81,15 +81,9 @@ impl CardClient {
         match rx.recv().await {
             Some(fuel_complete) => {
                 if fuel_complete.success {
-                    println!(
-                        "✅ Charge completed: card_id={}, liters={}",
-                        fuel_complete.request.card_id, fuel_complete.request.liters
-                    );
+                    println!("✅ Charge completed");
                 } else {
-                    eprintln!(
-                        "❌ Charge failed: card_id={}, liters={}",
-                        fuel_complete.request.card_id, fuel_complete.request.liters
-                    );
+                    eprintln!("❌ Charge failed");
                 }
             }
             None => {
