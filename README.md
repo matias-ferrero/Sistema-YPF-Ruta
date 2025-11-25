@@ -405,7 +405,7 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 | **CompanyAdminActor** | **CompanyHandler** | `ChargeBalance { amount: u32 }` | TCP | Carga saldo en la cuenta de la empresa |
 | **CompanyAdminActor** | **CompanyHandler** | `CheckLimit { card_id: String }` | TCP | Consulta límite de una tarjeta |
 | **CompanyAdminActor** | **CompanyHandler** | `EstablishCarBalance { card_id, amount }` | TCP | Establece saldo de una tarjeta |
-| **CompanyAdminActor** | **CompanyHandler** | `CheckExpenses { date: String }` | TCP | Consulta gastos de una fecha |
+| **CompanyAdminActor** | **CompanyHandler** | `CheckExpenses` | TCP | Consulta los gastos de la empresa (los de todas las tarjetas) |
 | **CompanyHandler** | **CompanyAdminActor** | `TcpIncoming { msg_type, payload }` | TCP | Responde con datos solicitados (saldo, límites, gastos) |
 | **Server** | **CompanyHandler** | (spawn) | TCP | Crea nuevo CompanyHandler al aceptar conexión |
 | **CompanyHandler** | **RegistryActor** | `RegisterCompany { company_id, addr }` | Actix | Registra la empresa en el registro central |
