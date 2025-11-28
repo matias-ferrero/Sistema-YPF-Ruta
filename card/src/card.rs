@@ -1,5 +1,5 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
-use common::message::{GasPumpYPFMessage, MsgType};
+use common::message::{GasPumpYPFMessage, GetPendingCardResult, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::debug;
 use std::io::Result;
@@ -24,6 +24,7 @@ pub struct Card {
     fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
     tcp_writer: Option<OwnedWriteHalf>,
     reader_task_cancel_token: Option<CancellationToken>,
+    pending_result: Option<GasPumpYPFMessage>,
 }
 
 impl Card {
@@ -41,6 +42,7 @@ impl Card {
             fuel_complete_sender,
             tcp_writer: None,
             reader_task_cancel_token: None,
+            pending_result: None,
         })
     }
 
@@ -180,10 +182,37 @@ impl Handler<FuelComplete> for Card {
     type Result = ();
 
     fn handle(&mut self, msg: FuelComplete, _ctx: &mut Self::Context) -> Self::Result {
+        // Store the result as pending before forwarding
+        self.pending_result = Some(GasPumpYPFMessage::FuelComplete {
+            success: msg.success,
+        });
+
         if let Err(e) = self.fuel_complete_sender.send(msg) {
             debug!("Failed to send FuelComplete to CardClient: {}", e);
         } else {
             debug!("Sent FuelComplete to CardClient via mpsc channel");
+        }
+    }
+}
+
+impl Handler<GetPendingCardResult> for Card {
+    type Result = Option<GasPumpYPFMessage>;
+
+    fn handle(&mut self, msg: GetPendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
+        if msg.card_id == self.card_id {
+            let pending = self.pending_result.take();
+            if pending.is_some() {
+                debug!("Card {} returning pending result", msg.card_id);
+            } else {
+                debug!("Card {} has no pending result", msg.card_id);
+            }
+            pending
+        } else {
+            debug!(
+                "Card {} ignoring request for card {}",
+                self.card_id, msg.card_id
+            );
+            None
         }
     }
 }

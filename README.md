@@ -45,6 +45,8 @@ Inicia una estación con N surtidores (uno será líder):
 cargo run --package gas_pump -- <cantidad_surtidores>
 ```
 
+U can run this with flag `--regional-admin-only`
+
 Ejemplo para 5 surtidores:
 
 ```bash

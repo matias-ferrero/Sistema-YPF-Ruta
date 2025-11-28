@@ -58,7 +58,7 @@ pub struct FuelRequestData {
  * Messages used in the TCP protocol between GasPump and Card.
  */
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GasPumpYPFMessage {
     FuelRequest {
         request: FuelRequestData,
@@ -67,6 +67,18 @@ pub enum GasPumpYPFMessage {
     FuelComplete {
         success: bool,
     },
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StorePendingCardResult {
+    pub card_id: u32,
+    pub card_address: String,
+    pub result: GasPumpYPFMessage,
+}
+
+impl actix::Message for StorePendingCardResult {
+    type Result = ();
 }
 
 /*
@@ -226,3 +238,17 @@ pub struct EstablishCarBalance {
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckExpenses;
+
+#[allow(dead_code)]
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "Option<GasPumpYPFMessage>")]
+pub struct GetPendingCardResult {
+    pub card_id: u32,
+}
+
+#[allow(dead_code)]
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct RemovePendingCardResult {
+    pub card_id: u32,
+}

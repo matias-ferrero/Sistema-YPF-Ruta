@@ -6,6 +6,9 @@ use tokio::sync::mpsc;
 
 use crate::card::Card;
 use crate::message::{FuelComplete, FuelRequest};
+use actix::prelude::*;
+use common::message::GasPumpYPFMessage;
+use common::message::GetPendingCardResult;
 
 /*
  * CardClient:
@@ -35,8 +38,31 @@ impl CardClient {
         let card = Card::new(self.company_id, self.card_id, &gas_pump_address, tx)?;
         let card_addr = card.start();
 
-        let liters: u32 = self.choose_liters_to_load()?;
+        // 1. Ask for pending result
+        card_addr.do_send(GetPendingCardResult {
+            card_id: self.card_id,
+        });
 
+        // 2. Wait for possible pending result (with timeout)
+        let mut got_pending = false;
+        tokio::select! {
+            res = rx.recv() => {
+                if let Some(fuel_complete) = res {
+                    got_pending = true;
+                    if fuel_complete.success {
+                        println!("✅ Previous charge completed");
+                    } else {
+                        eprintln!("❌ Previous charge failed");
+                    }
+                }
+            }
+            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
+                // Timeout, no pending result
+            }
+        }
+
+        // 3. Now send a new fuel request
+        let liters: u32 = self.choose_liters_to_load()?;
         self.send_fuel_request(&card_addr, liters);
         self.waiting_for_charge_completion(&mut rx).await;
 
