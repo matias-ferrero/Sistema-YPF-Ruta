@@ -18,6 +18,7 @@ use common::message::{RefuelRequest, SetAddress, Start};
 use common::tcp_protocol::TCPProtocol;
 use common::{
     crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info,
+    regional_admin_debug, regional_admin_error, regional_admin_info,
 };
 use log::{error, info};
 use quinn::{Endpoint, RecvStream, ServerConfig};
@@ -33,7 +34,7 @@ use tokio::sync::mpsc as tokio_mpsc;
 
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
-    reader: Option<OwnedReadHalf>, 
+    reader: Option<OwnedReadHalf>,
 }
 
 impl PumpRegionalAdminConnection {
@@ -63,10 +64,11 @@ impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnectio
         Box::pin(async move {
             // Send the message
             if let Some(ref mut w) = writer {
+                regional_admin_info!("Sending message to Regional Admin: {:?}", msg.msg_type);
                 let send_result =
                     TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
                 if let Err(e) = send_result {
-                    error!("Failed to send to Regional Admin: {}", e);
+                    regional_admin_error!("Failed to send to Regional Admin: {}", e);
                     return false;
                 }
             }
@@ -77,29 +79,29 @@ impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnectio
                     Ok(MsgType::PaymentProcessed) => {
                         match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(r).await {
                             Ok(common::message::CompanyMessage::PaymentProcessed { accepted, .. }) => {
-                                info!("Received payment response: accepted={}", accepted);
+                                regional_admin_info!("Regional Admin payment response: accepted={}", accepted);
                                 accepted
                             }
                             Err(e) => {
-                                error!("Failed to parse payment response: {}", e);
+                                regional_admin_error!("Failed to parse Regional Admin payment response: {}", e);
                                 false
                             }
                         }
                     }
                     Ok(other_type) => {
-                        error!(
+                        regional_admin_error!(
                             "Unexpected message type from Regional Admin: {:?}",
                             other_type
                         );
                         false
                     }
                     Err(e) => {
-                        error!("Failed to read response from Regional Admin: {}", e);
+                        regional_admin_error!("Failed to read response from Regional Admin: {}", e);
                         false
                     }
                 }
             } else {
-                error!("No TCP reader available for response");
+                regional_admin_error!("No TCP reader available for Regional Admin response");
                 false
             }
         })
@@ -711,17 +713,19 @@ impl Pump {
         };
         let my_address = self.address.clone();
 
-        info!(
+        regional_admin_info!(
             "Pump {} connecting to Regional Admin at {}",
-            my_address, regional_addr
+            my_address,
+            regional_addr
         );
 
         actix::spawn(async move {
             match tokio::net::TcpStream::connect(&regional_addr).await {
                 Ok(stream) => {
-                    info!(
-                        "Pump {} connected to Regional Admin at {}",
-                        my_address, regional_addr
+                    regional_admin_info!(
+                        "Pump {} successfully connected to Regional Admin at {}",
+                        my_address,
+                        regional_addr
                     );
 
                     let (reader, writer) = stream.into_split();
@@ -736,9 +740,10 @@ impl Pump {
                     });
                 }
                 Err(e) => {
-                    error!(
+                    regional_admin_error!(
                         "Failed to connect to Regional Admin at {}: {}",
-                        regional_addr, e
+                        regional_addr,
+                        e
                     );
                     tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
                     pump_addr.do_send(ConnectToRegionalAdmin);
@@ -1469,12 +1474,18 @@ impl Handler<Expense> for Pump {
                     content: regional_msg,
                 };
 
+                regional_admin_info!(
+                    "Sending expense to Regional Admin: ${} for company {}",
+                    expense.total,
+                    expense.company_id
+                );
+
                 match regional_conn.send(send_msg).await {
                     Ok(payment_accepted) => {
-                        fuel_info!(
-                            "Received payment response for pump {}: accepted={}",
-                            pump_address,
-                            payment_accepted
+                        regional_admin_info!(
+                            "Regional Admin expense response: accepted={} for ${}",
+                            payment_accepted,
+                            expense.total
                         );
 
                         // Send confirmation to originating pump
@@ -1489,7 +1500,7 @@ impl Handler<Expense> for Pump {
                         payment_accepted
                     }
                     Err(e) => {
-                        error!("Failed to get response from Regional Admin: {}", e);
+                        regional_admin_error!("Failed to get response from Regional Admin: {}", e);
 
                         // Send failure to originating pump
                         if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
@@ -1504,7 +1515,7 @@ impl Handler<Expense> for Pump {
                     }
                 }
             } else {
-                error!(
+                regional_admin_error!(
                     "No Regional Admin connection available for pump {}",
                     pump_address
                 );
@@ -1604,8 +1615,8 @@ impl Handler<StoreRegionalAdminConnection> for Pump {
         msg: StoreRegionalAdminConnection,
         _ctx: &mut Self::Context,
     ) -> Self::Result {
-        info!(
-            "Storing Regional Admin connection for pump {}",
+        regional_admin_info!(
+            "Regional Admin connection established for pump {}",
             self.address
         );
         self.regional_admin_connection = Some(msg.connection);
@@ -1616,8 +1627,8 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: ConnectToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
-        info!(
-            "Retrying connection to Regional Admin for pump {}",
+        regional_admin_info!(
+            "Retrying Regional Admin connection for pump {}",
             self.address
         );
         self.connect_to_regional_admin();
