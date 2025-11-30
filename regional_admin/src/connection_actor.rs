@@ -55,39 +55,21 @@ impl RegionalAdminConnectionActor {
                 tokio::select! {
                     msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
                         match msg_type_result {
-                            Ok(msg_type) => match msg_type {
-                                MsgType::PumpExpense => {
-                                    match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader).await {
-                                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
-                                            debug!("Received PumpExpense from {}: {:?}", pump_address, expense);
-                                            let pump_expense = PumpExpense::with_connection(
-                                                pump_address.clone(),
-                                                expense,
-                                                conn_addr.clone(),
-                                            );
-                                            admin_addr.do_send(pump_expense);
-                                        }
-                                        Err(e) => {
-                                            error!("Error parsing PumpExpense from {}: {}", peer_address, e);
-                                            break;
-                                        }
+                            Ok(msg_type) => {
+                                let should_break = match msg_type {
+                                    MsgType::PumpExpense => {
+                                        Self::handle_pump_expense(&mut reader, &admin_addr, &conn_addr, &peer_address).await
+                                    },
+                                    MsgType::PaymentProcessed => {
+                                        Self::handle_payment_processed(&mut reader, &admin_addr, &peer_address).await
+                                    },
+                                    _ => {
+                                        debug!("Unexpected MsgType received: {:?}", msg_type);
+                                        false
                                     }
-                                },
-                                MsgType::PaymentProcessed => {
-                                    match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await {
-                                        Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted}) => {
-                                            debug!("Received PaymentProcessed from {}: {:?}", pump_address, expense);
-                                            let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
-                                            admin_addr.do_send(payment_processed);
-                                        }
-                                        Err(e) => {
-                                            error!("Error parsing PaymentProcessed from {}: {}", peer_address, e);
-                                            break;
-                                        }
-                                    }
-                                },
-                                _ => {
-                                    debug!("Unexpected MsgType received: {:?}", msg_type);
+                                };
+                                if should_break {
+                                    break;
                                 }
                             },
                             Err(_) => {
@@ -99,6 +81,49 @@ impl RegionalAdminConnectionActor {
                 }
             }
         });
+    }
+
+    async fn handle_pump_expense(
+        reader: &mut OwnedReadHalf,
+        admin_addr: &Addr<RegionalAdmin>,
+        conn_addr: &Addr<RegionalAdminConnectionActor>,
+        peer_address: &str,
+    ) -> bool {
+        match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(reader).await {
+            Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
+                debug!("Received PumpExpense from {}: {:?}", pump_address, expense);
+                let pump_expense = PumpExpense::with_connection(
+                    pump_address.clone(),
+                    expense,
+                    conn_addr.clone(),
+                );
+                admin_addr.do_send(pump_expense);
+                false
+            }
+            Err(e) => {
+                error!("Error parsing PumpExpense from {}: {}", peer_address, e);
+                true
+            }
+        }
+    }
+
+    async fn handle_payment_processed(
+        reader: &mut OwnedReadHalf,
+        admin_addr: &Addr<RegionalAdmin>,
+        peer_address: &str,
+    ) -> bool {
+        match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(reader).await {
+            Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted }) => {
+                debug!("Received PaymentProcessed from {}: {:?}", pump_address, expense);
+                let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
+                admin_addr.do_send(payment_processed);
+                false
+            }
+            Err(e) => {
+                error!("Error parsing PaymentProcessed from {}: {}", peer_address, e);
+                true
+            }
+        }
     }
 }
 
