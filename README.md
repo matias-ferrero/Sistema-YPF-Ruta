@@ -45,6 +45,8 @@ Inicia una estación con N surtidores (uno será líder):
 cargo run --package gas_pump -- <cantidad_surtidores>
 ```
 
+U can run this with flag `--regional-admin-only`
+
 Ejemplo para 5 surtidores:
 
 ```bash
@@ -104,13 +106,13 @@ cargo run --package company_admin -- 100 9200
 Simula una tarjeta que solicita carga de combustible:
 
 ```bash
-cargo run --package card -- <company_id> <card_id> <puerto_surtidor>
+cargo run --package card -- <company_id> <card_id>
 ```
 
 Ejemplo:
 
 ```bash
-cargo run --package card -- 100 1 9000
+cargo run --package card -- 100 1
 ```
 
 ---
@@ -165,6 +167,12 @@ RUST_LOG=info cargo test -p integration-tests -- --nocapture
 ```bash
 RUST_LOG=info cargo test -p integration-tests test_complete_system_end_to_end -- --nocapture
 RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapture
+```
+
+## Runnning test for tolenrencia a fallo cuando tarjeta se cae
+
+```bash
+RUST_LOG=info cargo test -p integration-tests test_pump_pending_result_buffer_on_card_reconnect
 ```
 
 ### Bully Algorithm Tests

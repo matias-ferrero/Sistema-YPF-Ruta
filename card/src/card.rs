@@ -99,30 +99,36 @@ impl Actor for Card {
 
     fn started(&mut self, ctx: &mut Self::Context) {
         let gas_pump_address = self.gas_pump_address.clone();
+        let card_id = self.card_id;
 
-        let fut = async move { TCPProtocol::new(&gas_pump_address).await }
-            .into_actor(self)
-            .map(|result, actor, ctx| match result {
-                Ok(tcp_protocol) => {
-                    let (reader, writer) = tcp_protocol.into_split();
-                    actor.tcp_writer = Some(writer);
+        let fut = async move {
+            // Small delay to allow any existing connections to close
+            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            debug!("Card {} connecting to pump {}", card_id, gas_pump_address);
+            TCPProtocol::new(&gas_pump_address).await
+        }
+        .into_actor(self)
+        .map(|result, actor, ctx| match result {
+            Ok(tcp_protocol) => {
+                let (reader, writer) = tcp_protocol.into_split();
+                actor.tcp_writer = Some(writer);
 
-                    let cancel_token = CancellationToken::new();
-                    actor.reader_task_cancel_token = Some(cancel_token.clone());
+                let cancel_token = CancellationToken::new();
+                actor.reader_task_cancel_token = Some(cancel_token.clone());
 
-                    let card_addr = ctx.address();
-                    actor.spawn_reader_task(reader, cancel_token, card_addr);
-                }
-                Err(e) => {
-                    debug!(
-                        "Failed to connect to gas pump at {}: {}",
-                        actor.gas_pump_address, e
-                    );
-                    debug!("Terminating program - cannot proceed without gas pump connection");
-                    System::current().stop();
-                    std::process::exit(1);
-                }
-            });
+                let card_addr = ctx.address();
+                actor.spawn_reader_task(reader, cancel_token, card_addr);
+            }
+            Err(e) => {
+                debug!(
+                    "Failed to connect to gas pump at {}: {}",
+                    actor.gas_pump_address, e
+                );
+                debug!("Terminating program - cannot proceed without gas pump connection");
+                System::current().stop();
+                std::process::exit(1);
+            }
+        });
 
         ctx.wait(fut);
     }

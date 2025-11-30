@@ -1,6 +1,7 @@
 use actix::prelude::*;
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::tcp_protocol::TCPProtocol;
+use common::{crash_info, election_debug, fuel_debug, fuel_info, leader_debug};
 use log::{debug, error};
 use serde::Serialize;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -32,7 +33,7 @@ impl RegionalAdminConnectionActor {
         admin_addr: Addr<RegionalAdmin>,
         peer_address: String,
     ) -> Addr<Self> {
-        debug!("Starting ConnectionActor for peer: {}", peer_address);
+        fuel_debug!("📡 Starting ConnectionActor for peer: {}", peer_address);
 
         Self::create(|ctx| {
             let conn_addr = ctx.address();
@@ -50,55 +51,81 @@ impl RegionalAdminConnectionActor {
         peer_address: String,
         conn_addr: Addr<RegionalAdminConnectionActor>,
     ) {
+        fuel_debug!("🔄 Starting reader task for peer: {}", peer_address);
+
         actix::spawn(async move {
             loop {
                 tokio::select! {
                     msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
                         match msg_type_result {
-                            Ok(msg_type) => match msg_type {
-                                MsgType::PumpExpense => {
-                                    match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader).await {
-                                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
-                                            debug!("Received PumpExpense from {}: {:?}", pump_address, expense);
-                                            let pump_expense = PumpExpense::with_connection(
-                                                pump_address.clone(),
-                                                expense,
-                                                conn_addr.clone(),
-                                            );
-                                            admin_addr.do_send(pump_expense);
+                            Ok(msg_type) => {
+                                election_debug!("📨 ConnectionActor received {:?} from {}", msg_type, peer_address);
+
+                                match msg_type {
+                                    MsgType::PumpExpense => {
+                                        match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(&mut reader).await {
+                                            Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
+                                                fuel_info!("💰 Received PumpExpense from {}: company_id={}, total=${}",
+                                                    pump_address, expense.company_id, expense.total);
+
+                                                let pump_expense = PumpExpense::with_connection(
+                                                    pump_address.clone(),
+                                                    expense,
+                                                    conn_addr.clone(),
+                                                );
+                                                admin_addr.do_send(pump_expense);
+                                            }
+                                            Err(e) => {
+                                                crash_info!("❌ Error parsing PumpExpense from {}: {}", peer_address, e);
+                                                break;
+                                            }
                                         }
-                                        Err(e) => {
-                                            error!("Error parsing PumpExpense from {}: {}", peer_address, e);
-                                            break;
+                                    },
+                                    MsgType::PaymentProcessed => {
+                                        match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await {
+                                            Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted}) => {
+                                                if accepted {
+                                                    fuel_info!("✅ Received PaymentProcessed ACCEPTED from {}: pump={}, total=${}",
+                                                        peer_address, pump_address, expense.total);
+                                                } else {
+                                                    crash_info!("❌ Received PaymentProcessed REJECTED from {}: pump={}, total=${}",
+                                                        peer_address, pump_address, expense.total);
+                                                }
+
+                                                let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
+                                                admin_addr.do_send(payment_processed);
+                                            }
+                                            Err(e) => {
+                                                crash_info!("❌ Error parsing PaymentProcessed from {}: {}", peer_address, e);
+                                                break;
+                                            }
                                         }
+                                    },
+                                    _ => {
+                                        election_debug!("❓ ConnectionActor unexpected MsgType from {}: {:?}", peer_address, msg_type);
                                     }
-                                },
-                                MsgType::PaymentProcessed => {
-                                    match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(&mut reader).await {
-                                        Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted}) => {
-                                            debug!("Received PaymentProcessed from {}: {:?}", pump_address, expense);
-                                            let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
-                                            admin_addr.do_send(payment_processed);
-                                        }
-                                        Err(e) => {
-                                            error!("Error parsing PaymentProcessed from {}: {}", peer_address, e);
-                                            break;
-                                        }
-                                    }
-                                },
-                                _ => {
-                                    debug!("Unexpected MsgType received: {:?}", msg_type);
                                 }
                             },
                             Err(_) => {
-                                debug!("Connection to gas pump closed");
+                                fuel_debug!("🔌 Connection to {} closed", peer_address);
                                 break;
                             }
                         }
                     }
                 }
             }
+            leader_debug!(
+                "🛑 ConnectionActor TCP reader task terminated for {}",
+                peer_address
+            );
         });
+    }
+}
+
+fn process_result<T, E: std::fmt::Debug>(result: Result<T, E>, msg_type: MsgType) {
+    match result {
+        Ok(_) => fuel_debug!("✅ Sent message of type {:?}", msg_type),
+        Err(e) => error!("❌ Failed to send message {:?}: {:?}", msg_type, e),
     }
 }
 
@@ -110,28 +137,28 @@ impl<T: Serialize + 'static> Handler<SendToClient<T>> for RegionalAdminConnectio
     type Result = ();
 
     fn handle(&mut self, msg: SendToClient<T>, ctx: &mut Self::Context) -> Self::Result {
+        fuel_debug!("📤 ConnectionActor sending {:?} message", msg.msg_type);
+
         if let Some(mut writer) = self.writer.take() {
+            let msg_type = msg.msg_type;
             let fut = async move {
-                let result =
-                    TCPProtocol::send_with_writer(&mut writer, msg.msg_type, &msg.msg).await;
-                (writer, result)
+                let send_result =
+                    TCPProtocol::send_with_writer(&mut writer, msg_type.clone(), &msg.msg).await;
+                process_result(send_result, msg_type.clone());
+                (writer, msg_type)
             }
             .into_actor(self)
-            .map(|(writer, result), actor, _ctx| {
+            .map(|(writer, msg_type), actor, _ctx| {
                 actor.writer = Some(writer);
-                match result {
-                    Ok(()) => {
-                        debug!("Message sent to regional admin successfully");
-                    }
-                    Err(e) => {
-                        debug!("Failed to send message to regional admin: {}", e);
-                    }
-                }
+                fuel_debug!(
+                    "✅ ConnectionActor message {:?} sent successfully",
+                    msg_type
+                );
             });
 
             ctx.wait(fut);
         } else {
-            error!("TCP writer not available - cannot send message");
+            crash_info!("❌ ConnectionActor TCP writer not available - cannot send message");
         }
     }
 }

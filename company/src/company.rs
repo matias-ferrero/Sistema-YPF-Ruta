@@ -1,7 +1,7 @@
 use actix::{
     Actor, ActorContext, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture,
 };
-use log::{debug, error, info};
+use common::{company_debug, company_error, company_info};
 use std::collections::HashMap;
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -44,7 +44,7 @@ impl CompanyHandler {
         #[allow(clippy::collapsible_if)]
         if let Ok(data) = std::fs::read_to_string(&path) {
             if let Ok(state) = serde_json::from_str::<CompanyStateData>(&data) {
-                info!("[CompanyHandler {}] State persisted by JSON.", company_id);
+                company_info!("[CompanyHandler {}] State persisted by JSON.", company_id);
                 balance = state.balance;
                 cards = state.cards;
             }
@@ -56,7 +56,7 @@ impl CompanyHandler {
         });
 
         let (reader, writer) = stream.into_split();
-        info!("[CompanyHandler {}] Company connected!", company_id);
+        company_info!("[CompanyHandler {}] Company connected!", company_id);
 
         CompanyHandler {
             company_id: company_id.parse::<u32>().unwrap_or(0),
@@ -88,7 +88,6 @@ impl CompanyHandler {
                 let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
                     Ok(t) => t,
                     Err(_) => {
-                        //error!("read error: {}", e);
                         addr.do_send(Disconnect);
                         break;
                     }
@@ -98,7 +97,7 @@ impl CompanyHandler {
                     match TCPProtocol::receive_msg_from_reader(&mut reader).await {
                         Ok(v) => v,
                         Err(e) => {
-                            error!("payload error: {}", e);
+                            company_error!("payload error: {}", e);
                             break;
                         }
                     };
@@ -129,7 +128,7 @@ impl CompanyHandler {
                     }
 
                     _ => {
-                        debug!(
+                        company_debug!(
                             "[CompanyHandler] Received an unknown MsgType: {:?}",
                             msg_type
                         );
@@ -148,7 +147,7 @@ impl CompanyHandler {
         let serialized = match serde_json::to_string(payload) {
             Ok(s) => s,
             Err(e) => {
-                error!("serialize error: {}", e);
+                company_error!("serialize error: {}", e);
                 return;
             }
         };
@@ -162,7 +161,7 @@ impl CompanyHandler {
             .map(|(writer, res), actor, _ctx| {
                 actor.writer = Some(writer);
                 if let Err(e) = res {
-                    error!("send error: {}", e);
+                    company_error!("send error: {}", e);
                 }
             });
 
@@ -171,9 +170,11 @@ impl CompanyHandler {
     }
 
     pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
-        info!(
+        company_info!(
             "[CompanyHandler {}] Agregando saldo: {}. Saldo previo: {}",
-            self.company_id, amount, self.balance
+            self.company_id,
+            amount,
+            self.balance
         );
         self.balance += amount;
 
@@ -228,11 +229,14 @@ impl CompanyHandler {
     pub fn process_transaction(&mut self, new_gasto: Expense) -> Result<(), String> {
         let amount = new_gasto.total;
 
-        info!(
+        company_info!(
             "[CompanyHandler {}] → Expense received: card_id={}, total={}, date={}",
-            self.company_id, new_gasto.card_id, amount, new_gasto.date
+            self.company_id,
+            new_gasto.card_id,
+            amount,
+            new_gasto.date
         );
-        debug!(
+        company_debug!(
             "[CompanyHandler {}] Previous state: total_balance={}, registered_cards={}",
             self.company_id,
             self.balance,
@@ -245,9 +249,10 @@ impl CompanyHandler {
 
         // if card is not registered, register it automatically
         let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
-            info!(
+            company_info!(
                 "[CompanyHandler {}] → Card {} not found. Registering new card...",
-                self.company_id, new_gasto.card_id
+                self.company_id,
+                new_gasto.card_id
             );
             Card {
                 saldo_actual: self.balance, // o 0, según lógica
@@ -255,15 +260,20 @@ impl CompanyHandler {
             }
         });
 
-        debug!(
+        company_debug!(
             "[CompanyHandler {}] Previous state of Card {}: actual_balance={}",
-            self.company_id, new_gasto.card_id, card.saldo_actual
+            self.company_id,
+            new_gasto.card_id,
+            card.saldo_actual
         );
 
         if card.saldo_actual < amount {
-            debug!(
+            company_debug!(
                 "[CompanyHandler {}] Limit reached in Card {}: balance={}, price={}",
-                self.company_id, new_gasto.card_id, card.saldo_actual, amount
+                self.company_id,
+                new_gasto.card_id,
+                card.saldo_actual,
+                amount
             );
 
             return Err(format!(
@@ -276,9 +286,11 @@ impl CompanyHandler {
         self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
 
-        debug!(
+        company_debug!(
             "[CompanyHandler {}] Final state after transaction: total_balance={}, card_balance={}",
-            self.company_id, self.balance, card.saldo_actual
+            self.company_id,
+            self.balance,
+            card.saldo_actual
         );
 
         self.persist_state();
@@ -290,12 +302,12 @@ impl Actor for CompanyHandler {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        info!("[CompanyHandler {}] Actor started.", self.company_id);
+        company_info!("[CompanyHandler {}] Actor started.", self.company_id);
         self.spawn_read_loop(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        info!(
+        company_info!(
             "[CompanyHandler {}] Actor stopped! Final Balance: {}. Cards: {}.",
             self.company_id,
             self.balance,
@@ -312,7 +324,7 @@ impl Handler<Disconnect> for CompanyHandler {
     type Result = ();
 
     fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
-        debug!(
+        company_debug!(
             "[CompanyHandler {}] Client disconnected! Closing actor...",
             self.company_id
         );
@@ -340,9 +352,10 @@ impl Handler<ChargeBalance> for CompanyHandler {
         let new_balance = match self.add_balance(amount) {
             Ok(new) => new,
             Err(e) => {
-                error!(
+                company_error!(
                     "[CompanyHandler {}] Error en add_balance: {}",
-                    self.company_id, e
+                    self.company_id,
+                    e
                 );
                 self.balance
             }
@@ -425,19 +438,19 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
     type Result = bool;
 
     fn handle(&mut self, msg: ProcessPumpExpense, _ctx: &mut Self::Context) -> Self::Result {
-        debug!(
+        company_debug!(
             "[CompanyHandler {}] → Processing Expense received...",
             self.company_id
         );
 
         let ok = self.process_transaction(msg.expense).is_ok();
         if ok {
-            info!(
+            company_info!(
                 "[CompanyHandler {}] Transaction final result: SUCCESS",
                 self.company_id
             );
         } else {
-            info!(
+            company_info!(
                 "[CompanyHandler {}] Transaction final result: FAILED",
                 self.company_id
             );

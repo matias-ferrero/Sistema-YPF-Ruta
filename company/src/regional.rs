@@ -16,7 +16,7 @@ use actix::dev::ContextFutureSpawner;
 use actix::{
     Actor, ActorContext, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture,
 };
-use log::{debug, error, info};
+use common::{regional_admin_debug, regional_admin_error, regional_admin_info};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 #[allow(unused_imports)]
@@ -56,7 +56,7 @@ impl RegionalAdminHandler {
     ) -> Self {
         let (read, write) = stream.into_split();
 
-        info!(
+        regional_admin_info!(
             "[RegionalAdminHandler {}] AdminRegional connected!",
             reg_admin_id
         );
@@ -77,7 +77,7 @@ impl RegionalAdminHandler {
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        debug!("RegionalHandler reader task cancelled gracefully");
+                        regional_admin_debug!("RegionalHandler reader task cancelled gracefully");
                         break;
                     }
 
@@ -91,24 +91,24 @@ impl RegionalAdminHandler {
                                             break;
                                         }
                                         Err(e) => {
-                                            debug!("Error parsing PumpExpense: {}", e);
+                                            regional_admin_debug!("Error parsing PumpExpense: {}", e);
                                             break;
                                         }
                                     }
                                 }
                                 _ => {
-                                    debug!("Unexpected MsgType received: {:?}", msg_type);
+                                    regional_admin_debug!("Unexpected MsgType received: {:?}", msg_type);
                                 }
                             },
                             Err(_) => {
-                                debug!("Connection to RegionalAdmin closed");
+                                regional_admin_debug!("Connection to RegionalAdmin closed");
                                 break;
                             }
                         }
                     }
                 }
             }
-            debug!("RegionalHandler TCP reader task terminated");
+            regional_admin_debug!("RegionalHandler TCP reader task terminated");
         });
     }
 
@@ -121,7 +121,7 @@ impl RegionalAdminHandler {
         let serialized = match serde_json::to_string(payload) {
             Ok(s) => s,
             Err(e) => {
-                error!("serialize error: {}", e);
+                regional_admin_error!("serialize error: {}", e);
                 return;
             }
         };
@@ -135,7 +135,7 @@ impl RegionalAdminHandler {
             .map(|(writer, res), actor, _ctx| {
                 actor.writer = Some(writer);
                 if let Err(e) = res {
-                    error!("send error: {}", e);
+                    regional_admin_error!("send error: {}", e);
                 }
             });
 
@@ -148,7 +148,7 @@ impl Actor for RegionalAdminHandler {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        info!("[CompanyHandler {}] Actor started.", self.reg_admin_id);
+        regional_admin_info!("[CompanyHandler {}] Actor started.", self.reg_admin_id);
 
         let cancel_token = CancellationToken::new();
         self.reader_task_cancel_token = Some(cancel_token.clone());
@@ -158,13 +158,13 @@ impl Actor for RegionalAdminHandler {
     fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
         if let Some(token) = &self.reader_task_cancel_token {
             token.cancel();
-            debug!("Cancelling RegionalHandler reader task...");
+            regional_admin_debug!("Cancelling RegionalHandler reader task...");
         }
         actix::Running::Stop
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        info!(
+        regional_admin_info!(
             "[RegionalAdminHandler {}] Actor stopped!",
             self.reg_admin_id,
         );
@@ -179,7 +179,7 @@ impl Handler<Disconnect> for RegionalAdminHandler {
     type Result = ();
 
     fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
-        debug!(
+        regional_admin_debug!(
             "[RegionalHandler {}] RegionalAdmin disconnected! Cerrando actor...",
             self.reg_admin_id
         );

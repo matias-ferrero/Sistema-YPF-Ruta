@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use actix::prelude::*;
 use common::message::Expense;
-use log::{debug, info};
+use common::{company_debug, company_info};
 use serde::{Deserialize, Serialize};
 use tokio::fs;
 
@@ -53,9 +53,9 @@ impl Handler<PersistCompanyState> for PersistenceActor {
             let _ = fs::create_dir_all("data").await;
 
             if let Err(e) = fs::write(&file_path, msg.json_state).await {
-                debug!("[Persistence] ERROR al escribir {} → {}", file_path, e);
+                company_debug!("[Persistence] ERROR al escribir {} → {}", file_path, e);
             } else {
-                info!("[Persistence] Guardado {}", file_path);
+                company_info!("[Persistence] Guardado {}", file_path);
             }
         });
     }

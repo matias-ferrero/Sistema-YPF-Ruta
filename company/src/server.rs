@@ -3,7 +3,7 @@ use crate::persistence::PersistenceActor;
 use crate::regional::RegionalAdminHandler;
 use crate::registry::RegistryActor;
 use actix::prelude::*;
-use log::{error, info};
+use common::{company_error, company_info};
 use tokio::io::AsyncBufReadExt;
 use tokio::net::TcpListener;
 
@@ -27,7 +27,7 @@ impl Server {
     }
 
     pub async fn start_listener(self) {
-        info!("[SERVER] Listening in {}", self.address);
+        company_info!("[SERVER] Listening in {}", self.address);
 
         let listener = TcpListener::bind(&self.address)
             .await
@@ -36,7 +36,7 @@ impl Server {
         loop {
             match listener.accept().await {
                 Ok((stream, addr)) => {
-                    info!("[SERVER] Conexión entrante de {}", addr);
+                    company_info!("[SERVER] Conexión entrante de {}", addr);
 
                     let registry = self.registry.clone();
                     let persistence = self.persistence.clone();
@@ -47,13 +47,13 @@ impl Server {
                         let mut first_line = String::new();
 
                         if reader.read_line(&mut first_line).await.is_err() {
-                            error!("Error reading type of client");
+                            company_error!("Error reading type of client");
                             return;
                         }
 
                         let parts: Vec<&str> = first_line.split_whitespace().collect();
                         if parts.len() < 2 {
-                            error!("Invalid Connection, missing ID");
+                            company_error!("Invalid Connection, missing ID");
                             return;
                         }
                         let connect_type = parts[0];
@@ -87,14 +87,14 @@ impl Server {
                             }
 
                             _ => {
-                                error!("Unknown type: {}", connect_type);
+                                company_error!("Unknown type: {}", connect_type);
                             }
                         }
                     });
                 }
 
                 Err(e) => {
-                    error!("[SERVER] Error accepting connection: {}", e);
+                    company_error!("[SERVER] Error accepting connection: {}", e);
                 }
             }
         }
