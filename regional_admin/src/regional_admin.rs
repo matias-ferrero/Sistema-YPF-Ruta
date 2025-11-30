@@ -1,9 +1,11 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
+use common::tcp_protocol::TCPProtocol;
 use log::{debug, error};
 use std::collections::HashMap;
-use tokio::net::{TcpListener, TcpStream};
+use tokio::io::AsyncWriteExt;
+use tokio::net::TcpListener;
 
 use crate::connection_actor::{RegionalAdminConnectionActor, SendToClient};
 use crate::message::{
@@ -23,7 +25,7 @@ pub struct RegionalAdmin {
     address: String,
     id: u32,
     pump_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>,
-    company_connections: HashMap<u32, Addr<RegionalAdminConnectionActor>>,
+    company_connection: Option<Addr<RegionalAdminConnectionActor>>,
 }
 
 impl RegionalAdmin {
@@ -32,7 +34,7 @@ impl RegionalAdmin {
             address,
             id,
             pump_connections: HashMap::new(),
-            company_connections: HashMap::new(),
+            company_connection: None,
         }
     }
 
@@ -84,29 +86,29 @@ impl RegionalAdmin {
     pub fn connect_to_company_leader(&self, ctx: &mut Context<Self>) {
         let admin_addr = ctx.address();
         let regional_id = self.id;
-        let company_id = 0; // For now, connect to company 0 (main company leader)
-        let company_addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
+
+        let company_address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
         debug!(
             "RegionalAdmin {} connecting to Company Leader at {}",
-            regional_id, company_addr
+            regional_id, company_address
         );
 
         actix::spawn(async move {
-            match TcpStream::connect(&company_addr).await {
-                Ok(mut stream) => {
+            match TCPProtocol::new(&company_address).await {
+                Ok(company_leader_tcp_protocol) => {
                     debug!(
                         "RegionalAdmin {} connected to Company Leader at {}",
-                        regional_id, company_addr
+                        regional_id, company_address
                     );
 
-                    // HANDSHAKE
-                    use tokio::io::AsyncWriteExt;
+                    let (reader, mut writer) = company_leader_tcp_protocol.into_split();
+
                     let handshake = format!("REGIONAL {}\n", regional_id);
-                    if let Err(e) = stream.write_all(handshake.as_bytes()).await {
+                    if let Err(e) = writer.write_all(handshake.as_bytes()).await {
                         error!("Failed to send handshake to Company Leader: {}", e);
                         return;
                     }
-                    if let Err(e) = stream.flush().await {
+                    if let Err(e) = writer.flush().await {
                         error!("Failed to flush handshake to Company Leader: {}", e);
                         return;
                     }
@@ -115,28 +117,21 @@ impl RegionalAdmin {
                         regional_id
                     );
 
-                    let peer_address = match stream.peer_addr() {
-                        Ok(addr) => addr.to_string(),
-                        Err(_) => company_addr.clone(),
-                    };
-
-                    let (reader, writer) = stream.into_split();
                     let conn_actor = RegionalAdminConnectionActor::start(
                         reader,
                         writer,
                         admin_addr.clone(),
-                        peer_address,
+                        company_address.clone(),
                     );
 
                     admin_addr.do_send(StoreCompanyConnection {
-                        company_id,
                         connection: conn_actor,
                     });
                 }
                 Err(e) => {
                     error!(
                         "Failed to connect to Company Leader at {}: {}",
-                        company_addr, e
+                        company_address, e
                     );
                 }
             }
@@ -172,9 +167,8 @@ impl Handler<StoreCompanyConnection> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: StoreCompanyConnection, _ctx: &mut Self::Context) -> Self::Result {
-        debug!("Storing connection for company_id: {}", msg.company_id);
-        self.company_connections
-            .insert(msg.company_id, msg.connection);
+        debug!("Storing connection to Company Leader");
+        self.company_connection = Some(msg.connection);
     }
 }
 
@@ -191,8 +185,7 @@ impl Handler<PumpExpense> for RegionalAdmin {
             msg.expense.date
         );
 
-        let company_id = msg.expense.company_id;
-        if let Some(company_conn) = self.company_connections.get(&company_id) {
+        if let Some(company_conn) = &self.company_connection {
             let regional_msg = RegionalAdminMessage::PumpExpense {
                 pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
@@ -201,13 +194,13 @@ impl Handler<PumpExpense> for RegionalAdmin {
             company_conn.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
 
             debug!(
-                "Forwarded expense from pump '{}' to company {}",
-                msg.pump_address, company_id
+                "Forwarded expense from pump '{}' to Company Leader",
+                msg.pump_address
             );
         } else {
             error!(
-                "No connection found for company_id {}, cannot forward expense",
-                company_id
+                "No connection to Company Leader, cannot forward expense from pump '{}'",
+                msg.pump_address
             );
         }
     }

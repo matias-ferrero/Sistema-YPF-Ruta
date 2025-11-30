@@ -64,7 +64,6 @@ impl CompanyPaymentProcessed {
 #[derive(Message, Debug)]
 #[rtype(result = "()")]
 pub struct StoreCompanyConnection {
-    pub company_id: u32,
     pub connection: Addr<RegionalAdminConnectionActor>,
 }
 
