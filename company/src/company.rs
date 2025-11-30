@@ -155,7 +155,10 @@ impl CompanyHandler {
         payload: &T,
     ) {
         if let Some(mut writer) = self.writer.take() {
-            let payload_owned = serde_json::to_value(payload).unwrap();
+            let payload_owned = serde_json::to_value(payload).unwrap_or_else(|e| {
+                company_error!("Failed to serialize payload: {}", e);
+                serde_json::json!({ "error": "serialization failed" })
+            });
 
             let fut = async move {
                 let res =
@@ -190,6 +193,13 @@ impl CompanyHandler {
     pub fn create_new_card(&mut self, card_id: u32, initial_balance: u32) -> Result<u32, String> {
         if self.cards.contains_key(&card_id) {
             return Err(format!("Card ID {} already exists", card_id));
+        }
+
+        if self.balance < initial_balance {
+            return Err(format!(
+                "Cannot create card with initial balance: {}. Company balance is: {}",
+                initial_balance, self.balance
+            ));
         }
 
         company_info!(
@@ -236,7 +246,7 @@ impl CompanyHandler {
 
             None => {
                 let error_msg = format!(
-                    "Card ID {} not found. So, couldn't update the balance!",
+                    "Card ID {} not found. Could not update the balance!",
                     card_id
                 );
                 Err(error_msg)
@@ -290,8 +300,10 @@ impl CompanyHandler {
                 self.company_id,
                 new_gasto.card_id
             );
+            // design decision: init balance will be 10% of global balance
+            let initial_balance = (self.balance as f32 * 0.10).floor() as u32;
             Card {
-                saldo_actual: self.balance, // o 0, segun lógica
+                saldo_actual: initial_balance,
                 gastos_recientes: Vec::new(),
             }
         });
@@ -328,7 +340,7 @@ impl CompanyHandler {
                 amount
             );
             return Err(format!(
-                "Company global balance insufficient: company_balance={} requested={}",
+                "Company global balance insufficient: company_balance={}, requested={}",
                 self.balance, amount
             ));
         }
