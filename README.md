@@ -669,7 +669,7 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 | **Pump**              | **Pump**              | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
 | **Pump (líder)**      | **RegionalAdmin**     | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
 | **RegionalAdmin**     | **CompanyHandler**    | `PaymentProcessedAck { pump_address, expense }`                | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
-| **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { gas_pump_address, expense }`             | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
+| **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { pump_address, expense }`                 | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
 | **CompanyHandler**    | **RegionalAdminHandler** | `StoreRegionalAdminHandler { regional_admin_id, handler }`  | Actix                  | Almacena handler del Regional Admin para envío de respuestas  |
 | **CompanyHandler**    | **RegionalAdminHandler** | `SendPaymentProcessed { pump_address, expense, accepted }`  | Actix                  | Solicita envío de PaymentProcessed al Regional Admin vía TCP  |
 | **RegionalAdminHandler** | **RegionalAdmin**  | `PaymentProcessed { pump_address, expense, accepted }`          | TCP                    | Envía confirmación de pago procesado                          |
