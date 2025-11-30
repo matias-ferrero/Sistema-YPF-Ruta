@@ -141,7 +141,7 @@ impl CompanyHandler {
     }
 
     fn retry_pending_confirmations(&mut self, ctx: &mut Context<Self>) {
-        const RETRY_INTERVAL_SECS: u64 = 5;
+        const MIN_RETRY_AGE_SECS: u64 = 5;
         const MAX_RETRIES: u32 = 10;
 
         let current_time = Self::current_timestamp();
@@ -151,7 +151,7 @@ impl CompanyHandler {
         for (key, confirmation) in self.pending_confirmations.iter() {
             let age_secs = current_time.saturating_sub(confirmation.timestamp);
 
-            if age_secs >= RETRY_INTERVAL_SECS {
+            if age_secs >= MIN_RETRY_AGE_SECS {
                 if confirmation.retry_count < MAX_RETRIES {
                     to_retry.push((key.clone(), confirmation.clone()));
                 } else {
