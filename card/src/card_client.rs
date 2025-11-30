@@ -2,11 +2,13 @@ use actix::{Actor, Addr};
 use common::constants::ADDRESS_SERVICE_STATION;
 use log::debug;
 use std::io::{Error, ErrorKind, Result, Write, stdin, stdout};
+use std::time::Duration;
 use tokio::sync::mpsc;
+use tokio::time::timeout;
 
 use crate::card::Card;
 use crate::message::{FuelComplete, FuelRequest};
-use common::message::{CardReconnect, GasPumpYPFMessage, GetPendingCardResult, MsgType};
+use common::message::{GasPumpYPFMessage, GetPendingCardResult, MsgType};
 use common::tcp_protocol::TCPProtocol;
 
 /*
@@ -29,16 +31,19 @@ impl CardClient {
     }
 
     pub async fn run(&self) -> Result<()> {
+        println!("🔍 Checking for pending results...");
         if let Some((pump_addr, pending_msg)) = self.check_pending_result_broadcast().await? {
             println!(
                 "✅ Resultado pendiente recibido de {}: {:?}",
                 pump_addr, pending_msg
             );
-            // Aquí podrías decidir si continuar o salir
-            return Ok(());
         }
 
-        let gas_pump_address = self.choose_gas_pump()?;
+        println!("🔍 Looking for available gas pump...");
+        //TODO ask for provincia entonces es variable este tope
+        let gas_pump_address = self
+            .find_available_gas_pump(ADDRESS_SERVICE_STATION, 9000, 9010)
+            .await?;
         println!("⛽ Gas pump chosen: {:?}", gas_pump_address);
 
         // Create card actor and process fuel request
@@ -57,22 +62,32 @@ impl CardClient {
         Ok(())
     }
 
-    // Remove the check_for_pending_result method since we're using automatic detection
+    async fn find_available_gas_pump(
+        &self,
+        base_addr: &str,
+        start_port: u16,
+        end_port: u16,
+    ) -> Result<String> {
+        for port in start_port..=end_port {
+            let addr = format!("{}:{}", base_addr, port);
+            println!("🔍 Trying to connect to {}...", addr);
 
-    fn choose_gas_pump(&self) -> Result<String> {
-        print!(
-            "Enter gas pump address (default: {}): ",
-            ADDRESS_SERVICE_STATION
-        );
-        stdout().flush()?;
-        let mut address = String::new();
-        stdin().read_line(&mut address)?;
-        let address = address.trim();
-        if address.is_empty() {
-            Ok(ADDRESS_SERVICE_STATION.to_string())
-        } else {
-            Ok(address.to_string())
+            match tokio::net::TcpStream::connect(&addr).await {
+                Ok(stream) => {
+                    println!("⛽ Gas pump found at {}", addr);
+                    drop(stream);
+                    return Ok(addr);
+                }
+                Err(_) => {
+                    println!("❌ No pump at {}", addr);
+                    continue;
+                }
+            }
         }
+        Err(Error::new(
+            ErrorKind::NotFound,
+            "No available gas pump found",
+        ))
     }
 
     fn choose_liters_to_load(&self) -> Result<u32> {
@@ -131,28 +146,88 @@ impl CardClient {
 
         for pump_addr in pump_addresses {
             println!("Consultando pump {}...", pump_addr);
-            if let Ok(_) = TCPProtocol::new(&pump_addr).await {
-                let stream = tokio::net::TcpStream::connect(&pump_addr).await?;
-                let (mut _reader, mut writer) = stream.into_split();
 
-                TCPProtocol::send_with_writer(
-                    &mut writer,
-                    MsgType::GetPendingResult,
-                    &GetPendingCardResult {
-                        card_id: self.card_id,
-                    },
-                )
-                .await?;
+            match tokio::net::TcpStream::connect(&pump_addr).await {
+                Ok(stream) => {
+                    let (mut reader, mut writer) = stream.into_split();
 
-                // Espera respuesta del pump
-                if let Ok(pending_msg) =
-                    TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut _reader).await
-                {
-                    println!(
-                        "📋 Pump {} tiene resultado pendiente para la tarjeta {}: {:?}",
-                        pump_addr, self.card_id, pending_msg
-                    );
-                    return Ok(Some((pump_addr, pending_msg)));
+                    if let Err(e) = TCPProtocol::send_with_writer(
+                        &mut writer,
+                        MsgType::GetPendingResult,
+                        &GetPendingCardResult {
+                            card_id: self.card_id,
+                        },
+                    )
+                    .await
+                    {
+                        println!("❌ Error sending to pump {}: {}", pump_addr, e);
+                        continue;
+                    }
+                    drop(writer);
+
+                    println!("📡 Waiting for response from pump {}...", pump_addr);
+
+                    // First read the message type
+                    let response_msg_type = match timeout(
+                        Duration::from_secs(5),
+                        TCPProtocol::receive_msg_type_from_reader(&mut reader),
+                    )
+                    .await
+                    {
+                        Ok(Ok(msg_type)) => msg_type,
+                        Ok(Err(e)) => {
+                            println!("❌ Error reading message type: {}", e);
+                            continue;
+                        }
+                        Err(_) => {
+                            println!("❌ Timeout waiting for message type");
+                            continue;
+                        }
+                    };
+
+                    match response_msg_type {
+                        MsgType::FuelComplete => {
+                            // We have a pending result
+                            match timeout(
+                                Duration::from_secs(5),
+                                TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(
+                                    &mut reader,
+                                ),
+                            )
+                            .await
+                            {
+                                Ok(Ok(pending_msg)) => {
+                                    println!("✅ Received pending result: {:?}", pending_msg);
+                                    return Ok(Some((pump_addr, pending_msg)));
+                                }
+                                Ok(Err(e)) => {
+                                    println!("❌ Error reading pending result: {}", e);
+                                }
+                                Err(_) => {
+                                    println!("❌ Timeout reading pending result");
+                                }
+                            }
+                        }
+                        MsgType::NoPendingResult => {
+                            println!("📋 No pending result at pump {}", pump_addr);
+                            // Read the payload to clear the stream, but ignore it
+                            let _ = timeout(
+                                Duration::from_secs(1),
+                                TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(
+                                    &mut reader,
+                                ),
+                            )
+                            .await;
+                        }
+                        other => {
+                            println!("❌ Unexpected message type: {:?}", other);
+                        }
+                    }
+
+                    drop(reader);
+                }
+                Err(e) => {
+                    println!("❌ Failed to connect to pump {}: {}", pump_addr, e);
                 }
             }
         }

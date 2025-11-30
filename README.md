@@ -169,9 +169,11 @@ RUST_LOG=info cargo test -p integration-tests test_complete_system_end_to_end --
 RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapture
 ```
 
-RUST_LOG=info cargo test -p integration-tests pending_results_tests -- --nocapture
+## Runnning test for tolenrencia a fallo cuando tarjeta se cae
 
+```bash
 RUST_LOG=info cargo test -p integration-tests test_pump_pending_result_buffer_on_card_reconnect
+```
 
 ### Bully Algorithm Tests
 

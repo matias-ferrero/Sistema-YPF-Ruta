@@ -387,7 +387,6 @@ impl Pump {
         writer: &mut OwnedWriteHalf,
         pump_addr: Addr<Pump>,
     ) {
-        // 2. Leer el payload con el card_id
         let query = match TCPProtocol::receive_msg_from_reader::<GetPendingCardResult>(reader).await
         {
             Ok(q) => q,
@@ -399,7 +398,6 @@ impl Pump {
 
         fuel_info!("Checking for pending result for card {}", query.card_id);
 
-        // 3. Consultar el buffer de resultados pendientes
         let pending_result = pump_addr
             .send(GetPendingCardResult {
                 card_id: query.card_id,
@@ -408,7 +406,6 @@ impl Pump {
             .ok()
             .flatten();
 
-        // 4. Responder por TCP
         if let Some(result) = pending_result {
             fuel_info!(
                 "Found pending result for card {}, sending response",
@@ -416,7 +413,6 @@ impl Pump {
             );
             let _ = TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &result).await;
 
-            // Remove the pending result after sending
             let _ = pump_addr
                 .send(RemovePendingCardResult {
                     card_id: query.card_id,
@@ -424,8 +420,11 @@ impl Pump {
                 .await;
         } else {
             fuel_info!("No pending result found for card {}", query.card_id);
-            // Opcional: puedes enviar un mensaje especial si no hay resultado
-            // For now, we'll just close the connection
+            // Send a "no pending result" response
+            let empty_response = GasPumpYPFMessage::FuelComplete { success: false };
+            let _ =
+                TCPProtocol::send_with_writer(writer, MsgType::NoPendingResult, &empty_response)
+                    .await;
         }
     }
 
@@ -822,7 +821,7 @@ impl Pump {
     #[allow(dead_code)]
     fn start_expense_timeout(&mut self, ctx: &mut Context<Self>) {
         if !self.buffered_expenses_pump.is_empty() {
-            ctx.run_later(Duration::from_secs(5), |act, _ctx| {
+            ctx.run_later(Duration::from_secs(1), |act, _ctx| {
                 if !act.buffered_expenses_pump.is_empty() {
                     fuel_info!("Expense timeout - clearing pending expense");
                     act.buffered_expenses_pump.clear();

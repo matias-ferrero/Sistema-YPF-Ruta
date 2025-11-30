@@ -7,19 +7,19 @@ use serde::{Deserialize, Serialize};
  */
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum MsgType {
-    FuelRequest,
-    FuelComplete,
-    PumpExpense,
-    PaymentProcessed,
-    CardReconnect,
+    FuelRequest = 0,
+    FuelComplete = 1,
+    GetPendingResult = 2,
+    NoPendingResult = 3,
+    PumpExpense = 4,
+    PaymentProcessed = 5,
+    CardReconnect = 6,
     AskTotalBalance = 10,
     ChargeBalance = 11,
     CheckLimit = 12,
     EstablishCarBalance = 13,
     CheckExpenses = 14,
-    GetPendingCardResult,
-    NoPendingResult,
-    GetPendingResult,
+    GetPendingCardResult = 15,
 }
 
 impl MsgType {
@@ -28,13 +28,17 @@ impl MsgType {
         match value {
             0 => Ok(MsgType::FuelRequest),
             1 => Ok(MsgType::FuelComplete),
-            2 => Ok(MsgType::PumpExpense),
-            3 => Ok(MsgType::PaymentProcessed),
+            2 => Ok(MsgType::GetPendingResult),
+            3 => Ok(MsgType::NoPendingResult),
+            4 => Ok(MsgType::PumpExpense),
+            5 => Ok(MsgType::PaymentProcessed),
+            6 => Ok(MsgType::CardReconnect),
             10 => Ok(MsgType::AskTotalBalance),
             11 => Ok(MsgType::ChargeBalance),
             12 => Ok(MsgType::CheckLimit),
             13 => Ok(MsgType::EstablishCarBalance),
             14 => Ok(MsgType::CheckExpenses),
+            15 => Ok(MsgType::GetPendingCardResult),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
