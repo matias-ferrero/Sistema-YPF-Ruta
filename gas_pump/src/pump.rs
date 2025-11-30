@@ -445,6 +445,12 @@ impl Pump {
             }
         };
 
+        fuel_info!(
+            "Received fuel request from card {} at address {}",
+            req_data.card_id,
+            card_addr
+        );
+
         // Check if there are pending results for this card ID BEFORE processing the new request
         let pending_result = pump_addr
             .send(GetPendingCardResult {
@@ -784,7 +790,7 @@ impl Pump {
         let province_info = self.get_province_info_for_address(&current_addr);
 
         regional_admin_info!(
-            "Pump {} connecting to Regional Admin for {} (sequential attempt {}/{})",
+            "Pump {} attempting connection to Regional Admin for {} (attempt {}/{})",
             my_address,
             province_info,
             current_index + 1,
@@ -792,33 +798,62 @@ impl Pump {
         );
 
         let regional_admin_addrs_clone = self.regional_admin_addrs.clone();
+        let pump_addr_for_connection = pump_addr.clone();
 
         actix::spawn(async move {
-            match tokio::net::TcpStream::connect(&current_addr).await {
-                Ok(stream) => {
+            match tokio::time::timeout(
+                Duration::from_secs(5),
+                tokio::net::TcpStream::connect(&current_addr),
+            )
+            .await
+            {
+                Ok(Ok(stream)) => {
                     regional_admin_info!(
-                        "Pump {} CONNECTED to Regional Admin for {}",
+                        "✅ Pump {} SUCCESSFULLY CONNECTED to Regional Admin for {}",
                         my_address,
                         province_info
                     );
 
                     let (reader, writer) = stream.into_split();
                     let conn_actor = PumpRegionalAdminConnection::create(|_ctx| {
-                        PumpRegionalAdminConnection::new(reader, writer)
+                        PumpRegionalAdminConnection::new(reader, writer, pump_addr_for_connection)
                     });
 
                     pump_addr.do_send(StoreRegionalAdminConnection {
                         connection: conn_actor,
                     });
                 }
-                Err(e) => {
+                Ok(Err(e)) => {
                     regional_admin_error!(
-                        "FAILED to connect to Regional Admin for {}: {}",
+                        "❌ FAILED to connect to Regional Admin for {} (nearest admin): Connection error - {}",
                         province_info,
                         e
                     );
+                    regional_admin_info!(
+                        "🔄 Pump {} initiating FAILOVER due to connection failure to nearest Regional Admin ({})",
+                        my_address,
+                        province_info
+                    );
 
                     // Try failover to next regional admin
+                    pump_addr.do_send(TryNextRegionalAdmin {
+                        failed_address: current_addr,
+                        regional_admin_addrs: regional_admin_addrs_clone,
+                        current_index,
+                    });
+                }
+                Err(_) => {
+                    regional_admin_error!(
+                        "⏰ TIMEOUT connecting to Regional Admin for {} (nearest admin): No response received within 5 seconds",
+                        province_info
+                    );
+                    regional_admin_info!(
+                        "🔄 Pump {} initiating FAILOVER due to NO RESPONSE from nearest Regional Admin ({})",
+                        my_address,
+                        province_info
+                    );
+
+                    // Try failover to next regional admin due to timeout
                     pump_addr.do_send(TryNextRegionalAdmin {
                         failed_address: current_addr,
                         regional_admin_addrs: regional_admin_addrs_clone,
@@ -840,8 +875,13 @@ impl Pump {
 
         // If we've gone through all admins, wait before retrying from the beginning
         if next_index == 0 && current_index > 0 {
+            regional_admin_error!(
+                "🔄 Pump {} completed FULL SEQUENTIAL FAILOVER CYCLE - all {} regional admins failed to respond",
+                self.address,
+                self.regional_admin_addrs.len()
+            );
             regional_admin_info!(
-                "Pump {} completed full sequential failover cycle, waiting 10s before retry",
+                "⏳ Pump {} waiting 10 seconds before retrying connection cycle to regional admins",
                 self.address
             );
 
@@ -863,10 +903,14 @@ impl Pump {
         );
 
         regional_admin_info!(
-            "Pump {} SEQUENTIAL FAILOVER: {} → {} (attempt {}/{})",
+            "🔄 Pump {} SEQUENTIAL FAILOVER: {} (no response) → {} (attempting backup)",
             self.address,
             failed_province_info,
-            next_province_info,
+            next_province_info
+        );
+        regional_admin_info!(
+            "📍 Failover progress for Pump {}: attempt {}/{} - trying backup regional admin",
+            self.address,
             next_index + 1,
             self.regional_admin_addrs.len()
         );
@@ -1600,6 +1644,12 @@ impl Handler<Expense> for Pump {
         let expense = msg.clone();
         let addr_pumps = self.addr_pumps.clone();
         let my_id = self.get_my_id();
+        let self_addr = self.self_addr.clone();
+        let current_admin_addr = self
+            .regional_admin_addrs
+            .get(self.current_regional_admin_index)
+            .cloned();
+        let current_index = self.current_regional_admin_index;
 
         Box::pin(async move {
             if let Some(regional_conn) = regional_admin_connection {
@@ -1640,6 +1690,21 @@ impl Handler<Expense> for Pump {
                     }
                     Err(e) => {
                         regional_admin_error!("Failed to get response from Regional Admin: {}", e);
+                        regional_admin_info!("Triggering failover to next Regional Admin");
+
+                        // Trigger failover to next Regional Admin
+                        if let (Some(self_addr), Some(failed_addr)) =
+                            (self_addr, current_admin_addr)
+                        {
+                            self_addr.do_send(TryNextRegionalAdmin {
+                                failed_address: failed_addr,
+                                regional_admin_addrs: vec![], // Will be populated by the handler
+                                current_index,
+                            });
+
+                            // Also disconnect the current connection
+                            self_addr.do_send(DisconnectRegionalAdmin);
+                        }
 
                         // Send failure to originating pump
                         if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
@@ -1798,13 +1863,15 @@ impl Handler<SendToRegionalAdmin> for Pump {
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
     reader: Option<OwnedReadHalf>,
+    pump_addr: Option<Addr<Pump>>,
 }
 
 impl PumpRegionalAdminConnection {
-    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
+    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf, pump_addr: Addr<Pump>) -> Self {
         Self {
             writer: Some(writer),
             reader: Some(reader),
+            pump_addr: Some(pump_addr),
         }
     }
 }
@@ -1819,56 +1886,190 @@ impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnectio
     fn handle(
         &mut self,
         msg: crate::message::SendToRegionalAdmin,
-        _ctx: &mut Self::Context,
+        ctx: &mut Self::Context,
     ) -> Self::Result {
         let mut writer = self.writer.take();
         let mut reader = self.reader.take();
+        let pump_addr = self.pump_addr.clone();
 
         Box::pin(async move {
             // Send the message
             if let Some(ref mut w) = writer {
-                regional_admin_info!("Sending message to Regional Admin: {:?}", msg.msg_type);
+                regional_admin_info!(
+                    "📤 Sending expense message to Regional Admin: {:?}",
+                    msg.msg_type
+                );
                 let send_result =
                     TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
                 if let Err(e) = send_result {
-                    regional_admin_error!("Failed to send to Regional Admin: {}", e);
+                    regional_admin_error!("❌ Failed to send expense to Regional Admin: {}", e);
+                    regional_admin_info!(
+                        "🔄 Regional Admin communication failure detected - triggering failover"
+                    );
+
+                    // Trigger failover on the pump
+                    if let Some(pump) = pump_addr {
+                        pump.do_send(TriggerRegionalAdminFailover);
+                    }
                     return false;
                 }
             }
 
-            // Wait for response
+            // Wait for response with timeout
             if let Some(ref mut r) = reader {
-                match TCPProtocol::receive_msg_type_from_reader(r).await {
-                    Ok(MsgType::PaymentProcessed) => {
-                        match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(r).await {
-                            Ok(common::message::CompanyMessage::PaymentProcessed { accepted, .. }) => {
-                                regional_admin_info!("Regional Admin payment response: accepted={}", accepted);
+                match tokio::time::timeout(
+                    Duration::from_secs(10),
+                    TCPProtocol::receive_msg_type_from_reader(r),
+                )
+                .await
+                {
+                    Ok(Ok(MsgType::PaymentProcessed)) => {
+                        match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(
+                                r,
+                            ),
+                        )
+                        .await
+                        {
+                            Ok(Ok(common::message::CompanyMessage::PaymentProcessed {
+                                accepted,
+                                ..
+                            })) => {
+                                regional_admin_info!(
+                                    "✅ Regional Admin responded: payment accepted={}",
+                                    accepted
+                                );
                                 accepted
                             }
-                            Err(e) => {
-                                regional_admin_error!("Failed to parse Regional Admin payment response: {}", e);
+                            Ok(Err(e)) => {
+                                regional_admin_error!(
+                                    "❌ Failed to parse Regional Admin payment response: {}",
+                                    e
+                                );
+                                regional_admin_info!(
+                                    "🔄 Invalid response from Regional Admin - triggering failover"
+                                );
+
+                                // Trigger failover on the pump
+                                if let Some(pump) = pump_addr {
+                                    pump.do_send(TriggerRegionalAdminFailover);
+                                }
+                                false
+                            }
+                            Err(_) => {
+                                regional_admin_error!(
+                                    "⏰ TIMEOUT waiting for Regional Admin payment response - no response within 5 seconds"
+                                );
+                                regional_admin_info!(
+                                    "🔄 Regional Admin response timeout - triggering failover to backup admin"
+                                );
+
+                                // Trigger failover on the pump
+                                if let Some(pump) = pump_addr {
+                                    pump.do_send(TriggerRegionalAdminFailover);
+                                }
                                 false
                             }
                         }
                     }
-                    Ok(other_type) => {
+                    Ok(Ok(other_type)) => {
                         regional_admin_error!(
-                            "Unexpected message type from Regional Admin: {:?}",
+                            "❌ Unexpected message type from Regional Admin: {:?}",
                             other_type
                         );
+                        regional_admin_info!(
+                            "🔄 Unexpected response from Regional Admin - triggering failover"
+                        );
+
+                        // Trigger failover on the pump
+                        if let Some(pump) = pump_addr {
+                            pump.do_send(TriggerRegionalAdminFailover);
+                        }
                         false
                     }
-                    Err(e) => {
-                        regional_admin_error!("Failed to read response from Regional Admin: {}", e);
+                    Ok(Err(e)) => {
+                        regional_admin_error!(
+                            "❌ Failed to read response from Regional Admin: {}",
+                            e
+                        );
+                        regional_admin_info!(
+                            "🔄 Regional Admin read failure - triggering failover"
+                        );
+
+                        // Trigger failover on the pump
+                        if let Some(pump) = pump_addr {
+                            pump.do_send(TriggerRegionalAdminFailover);
+                        }
+                        false
+                    }
+                    Err(_) => {
+                        regional_admin_error!(
+                            "⏰ TIMEOUT waiting for Regional Admin response - no response within 10 seconds"
+                        );
+                        regional_admin_info!(
+                            "🔄 Regional Admin completely unresponsive - triggering failover to next backup admin"
+                        );
+
+                        // Trigger failover on the pump
+                        if let Some(pump) = pump_addr {
+                            pump.do_send(TriggerRegionalAdminFailover);
+                        }
                         false
                     }
                 }
             } else {
-                regional_admin_error!("No TCP reader available for Regional Admin response");
+                regional_admin_error!("❌ No TCP reader available for Regional Admin response");
+                regional_admin_info!("🔄 Regional Admin connection broken - triggering failover");
+
+                // Trigger failover on the pump
+                if let Some(pump) = pump_addr {
+                    pump.do_send(TriggerRegionalAdminFailover);
+                }
                 false
             }
-        }) // <-- Close Box::pin here
-    } // <-- Close fn handle here
+        })
+    }
+}
+
+// Add new message type for triggering failover
+#[derive(Debug, Clone)]
+pub struct TriggerRegionalAdminFailover;
+
+impl actix::Message for TriggerRegionalAdminFailover {
+    type Result = ();
+}
+
+impl Handler<TriggerRegionalAdminFailover> for Pump {
+    type Result = ();
+
+    fn handle(
+        &mut self,
+        _msg: TriggerRegionalAdminFailover,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
+        regional_admin_info!(
+            "Pump {} received Regional Admin failover trigger",
+            self.address
+        );
+
+        // Get current failed address
+        let failed_address = self
+            .regional_admin_addrs
+            .get(self.current_regional_admin_index)
+            .cloned();
+        let current_index = self.current_regional_admin_index;
+
+        // Disconnect current connection
+        self.regional_admin_connection = None;
+
+        // Try next regional admin
+        if let Some(failed_addr) = failed_address {
+            self.try_next_regional_admin(failed_addr, current_index);
+        } else {
+            regional_admin_error!("No failed address available for failover");
+        }
+    }
 }
 
 impl Handler<GetPendingCardResult> for Pump {
@@ -1902,6 +2103,24 @@ impl Handler<TryNextRegionalAdmin> for Pump {
     type Result = ();
 
     fn handle(&mut self, msg: TryNextRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
+        // Use the pump's regional_admin_addrs instead of the message's
         self.try_next_regional_admin(msg.failed_address, msg.current_index);
+    }
+}
+
+// Add new message for disconnecting Regional Admin
+#[derive(Debug, Clone)]
+pub struct DisconnectRegionalAdmin;
+
+impl actix::Message for DisconnectRegionalAdmin {
+    type Result = ();
+}
+
+impl Handler<DisconnectRegionalAdmin> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, _msg: DisconnectRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
+        regional_admin_info!("Disconnecting from current Regional Admin");
+        self.regional_admin_connection = None;
     }
 }

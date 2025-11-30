@@ -177,6 +177,12 @@ RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapt
 
 ```bash
 RUST_LOG=info cargo test -p integration-tests test_pump_pending_result_buffer_on_card_reconnect
+
+# Run all pending results tests
+RUST_LOG=info cargo test -p integration-tests pending_results_test -- --nocapture
+
+# Run just the failover tests
+RUST_LOG=info cargo test -p integration-tests test_regional_admin_failover -- --nocapture
 ```
 
 ### Bully Algorithm Tests
