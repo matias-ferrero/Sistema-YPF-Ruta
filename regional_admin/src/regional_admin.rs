@@ -2,7 +2,7 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, get_province_name};
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_info};
-use log::{debug, error};
+use log::debug;
 use std::collections::HashMap;
 use tokio::net::{TcpListener, TcpStream};
 

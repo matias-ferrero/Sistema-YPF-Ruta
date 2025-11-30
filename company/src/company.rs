@@ -171,7 +171,7 @@ impl CompanyHandler {
 
     pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
         company_info!(
-            "[CompanyHandler {}] Agregando saldo: {}. Saldo previo: {}",
+            "[CompanyHandler {}] Adding balance: {}. Previous Balance: {}",
             self.company_id,
             amount,
             self.balance
@@ -187,7 +187,7 @@ impl CompanyHandler {
             Some(card) => Ok(card.saldo_actual),
 
             None => {
-                let error_msg = format!("Tarjeta ID {} no encontrada.", card_id);
+                let error_msg = format!("Card ID {} not found.", card_id);
                 Err(error_msg)
             }
         }
@@ -207,7 +207,7 @@ impl CompanyHandler {
 
             None => {
                 let error_msg = format!(
-                    "Tarjeta ID {} no encontrada. No se pudo actualizar el saldo.",
+                    "Card ID {} not found. So, couldn't update the balance!",
                     card_id
                 );
                 Err(error_msg)
@@ -255,7 +255,7 @@ impl CompanyHandler {
                 new_gasto.card_id
             );
             Card {
-                saldo_actual: self.balance, // o 0, según lógica
+                saldo_actual: self.balance, // o 0, segun lógica
                 gastos_recientes: Vec::new(),
             }
         });
@@ -353,7 +353,7 @@ impl Handler<ChargeBalance> for CompanyHandler {
             Ok(new) => new,
             Err(e) => {
                 company_error!(
-                    "[CompanyHandler {}] Error en add_balance: {}",
+                    "[CompanyHandler {}] Error in add_balance: {}",
                     self.company_id,
                     e
                 );
