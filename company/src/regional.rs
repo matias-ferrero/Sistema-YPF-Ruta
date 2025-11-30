@@ -149,23 +149,15 @@ impl RegionalAdminHandler {
         });
     }
 
-    pub fn send_msg<T: serde::Serialize>(
+    pub fn send_msg<T: serde::Serialize + 'static>(
         &mut self,
         ctx: &mut Context<Self>,
         msg_type: MsgType,
-        payload: &T,
+        payload: T,
     ) {
-        let serialized = match serde_json::to_string(payload) {
-            Ok(s) => s,
-            Err(e) => {
-                regional_admin_error!("serialize error: {}", e);
-                return;
-            }
-        };
-
         if let Some(mut writer) = self.writer.take() {
             let fut = async move {
-                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
+                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &payload).await;
                 (writer, res)
             }
             .into_actor(self)
@@ -282,7 +274,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                         actor.send_msg(
                             ctx,
                             MsgType::PaymentProcessed,
-                            &CompanyMessage::PaymentProcessed {
+                            CompanyMessage::PaymentProcessed {
                                 pump_address,
                                 expense,
                                 accepted: response,
@@ -297,7 +289,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                         expense,
                         accepted: false,
                     };
-                    actor.send_msg(ctx, MsgType::PaymentProcessed, &fail);
+                    actor.send_msg(ctx, MsgType::PaymentProcessed, fail);
                 }
 
                 async {}.into_actor(actor)
@@ -368,6 +360,6 @@ impl Handler<SendPaymentProcessed> for RegionalAdminHandler {
             accepted: msg.accepted,
         };
 
-        self.send_msg(ctx, MsgType::PaymentProcessed, &payment_msg);
+        self.send_msg(ctx, MsgType::PaymentProcessed, payment_msg);
     }
 }
