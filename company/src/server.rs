@@ -31,12 +31,12 @@ impl Server {
 
         let listener = TcpListener::bind(&self.address)
             .await
-            .expect("[SERVER] ERROR al bindear");
+            .expect("[SERVER] ERROR at binding");
 
         loop {
             match listener.accept().await {
                 Ok((stream, addr)) => {
-                    company_info!("[SERVER] Conexión entrante de {}", addr);
+                    company_info!("[SERVER] New connection of: {}", addr);
 
                     let registry = self.registry.clone();
                     let persistence = self.persistence.clone();

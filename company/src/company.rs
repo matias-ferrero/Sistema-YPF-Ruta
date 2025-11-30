@@ -171,10 +171,10 @@ impl CompanyHandler {
 
     pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
         company_info!(
-            "[CompanyHandler {}] Adding balance: {}. Previous Balance: {}",
+            "[CompanyHandler {}] Current balance: {}. Adding: {}",
             self.company_id,
-            amount,
-            self.balance
+            self.balance,
+            amount
         );
         self.balance += amount;
 
@@ -237,14 +237,14 @@ impl CompanyHandler {
             new_gasto.date
         );
         company_debug!(
-            "[CompanyHandler {}] Previous state: total_balance={}, registered_cards={}",
+            "[CompanyHandler {}] Current state: global_balance={}, registered_cards={}",
             self.company_id,
             self.balance,
             self.cards.len()
         );
 
-        if amount == 0 || amount > self.balance {
-            return Err(format!("Amount of transaction invalid: {}", amount));
+        if amount == 0 {
+            return Err(format!("Amount of transaction invalid (zero): {}", amount));
         }
 
         // if card is not registered, register it automatically
@@ -261,15 +261,16 @@ impl CompanyHandler {
         });
 
         company_debug!(
-            "[CompanyHandler {}] Previous state of Card {}: actual_balance={}",
+            "[CompanyHandler {}] Current state of Card {}: actual_balance={}",
             self.company_id,
             new_gasto.card_id,
             card.saldo_actual
         );
 
+        // check per-card limit first
         if card.saldo_actual < amount {
-            company_debug!(
-                "[CompanyHandler {}] Limit reached in Card {}: balance={}, price={}",
+            company_info!(
+                "[CompanyHandler {}] Limit reached in Card {}: card_balance={}, price={}",
                 self.company_id,
                 new_gasto.card_id,
                 card.saldo_actual,
@@ -277,8 +278,22 @@ impl CompanyHandler {
             );
 
             return Err(format!(
-                "Limit reached! You can't spend more than {} !",
-                card.saldo_actual
+                "Limit reached! Card {} has only {} available (requested {}).",
+                new_gasto.card_id, card.saldo_actual, amount
+            ));
+        }
+
+        // check company global balance
+        if self.balance < amount {
+            company_debug!(
+                "[CompanyHandler {}] Company global balance insufficient: global_balance={}, price={}",
+                self.company_id,
+                self.balance,
+                amount
+            );
+            return Err(format!(
+                "Company global balance insufficient: company_balance={} requested={}",
+                self.balance, amount
             ));
         }
 
@@ -286,8 +301,8 @@ impl CompanyHandler {
         self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
 
-        company_debug!(
-            "[CompanyHandler {}] Final state after transaction: total_balance={}, card_balance={}",
+        company_info!(
+            "[CompanyHandler {}] Final state after transaction: global_balance={}, card_balance={}",
             self.company_id,
             self.balance,
             card.saldo_actual

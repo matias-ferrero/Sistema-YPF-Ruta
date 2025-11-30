@@ -1886,7 +1886,7 @@ impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnectio
     fn handle(
         &mut self,
         msg: crate::message::SendToRegionalAdmin,
-        ctx: &mut Self::Context,
+        _ctx: &mut Self::Context,
     ) -> Self::Result {
         let mut writer = self.writer.take();
         let mut reader = self.reader.take();
