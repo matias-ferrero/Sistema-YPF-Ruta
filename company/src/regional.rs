@@ -149,17 +149,23 @@ impl RegionalAdminHandler {
         });
     }
 
-    pub fn send_msg<T: serde::Serialize + Clone + 'static>(
+    pub fn send_msg<T: serde::Serialize>(
         &mut self,
         ctx: &mut Context<Self>,
         msg_type: MsgType,
         payload: &T,
     ) {
+        let serialized = match serde_json::to_string(payload) {
+            Ok(s) => s,
+            Err(e) => {
+                regional_admin_error!("serialize error: {}", e);
+                return;
+            }
+        };
+
         if let Some(mut writer) = self.writer.take() {
-            let payload_clone = payload.clone();
             let fut = async move {
-                let res =
-                    TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_clone).await;
+                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
                 (writer, res)
             }
             .into_actor(self)
