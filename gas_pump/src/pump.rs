@@ -9,7 +9,9 @@ use actix::{Actor, Addr, Context, Handler, ResponseFuture};
 use common::constants::PRICEPERLITER;
 use common::leader_election::{LeaderElection, LeaderEvent};
 use common::message::Expense;
-use common::message::FuelRequestData;
+use common::message::{
+    FuelRequestData, GetPendingCardResult, RemovePendingCardResult, StorePendingCardResult,
+};
 
 use common::message::RegionalAdminMessage;
 use common::message::{FuelRequest, MessagesPump};
@@ -18,6 +20,7 @@ use common::message::{RefuelRequest, SetAddress, Start};
 use common::tcp_protocol::TCPProtocol;
 use common::{
     crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info,
+    regional_admin_error, regional_admin_info,
 };
 use log::{error, info};
 use quinn::{Endpoint, RecvStream, ServerConfig};
@@ -30,81 +33,6 @@ use std::time::{Duration, Instant};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
-
-pub struct PumpRegionalAdminConnection {
-    writer: Option<OwnedWriteHalf>,
-    reader: Option<OwnedReadHalf>, 
-}
-
-impl PumpRegionalAdminConnection {
-    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
-        Self {
-            writer: Some(writer),
-            reader: Some(reader),
-        }
-    }
-}
-
-impl Actor for PumpRegionalAdminConnection {
-    type Context = Context<Self>;
-}
-
-impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnection {
-    type Result = ResponseFuture<bool>;
-
-    fn handle(
-        &mut self,
-        msg: crate::message::SendToRegionalAdmin,
-        _ctx: &mut Self::Context,
-    ) -> Self::Result {
-        let mut writer = self.writer.take();
-        let mut reader = self.reader.take();
-
-        Box::pin(async move {
-            // Send the message
-            if let Some(ref mut w) = writer {
-                let send_result =
-                    TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
-                if let Err(e) = send_result {
-                    error!("Failed to send to Regional Admin: {}", e);
-                    return false;
-                }
-            }
-
-            // Wait for response
-            if let Some(ref mut r) = reader {
-                match TCPProtocol::receive_msg_type_from_reader(r).await {
-                    Ok(MsgType::PaymentProcessed) => {
-                        match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(r).await {
-                            Ok(common::message::CompanyMessage::PaymentProcessed { accepted, .. }) => {
-                                info!("Received payment response: accepted={}", accepted);
-                                accepted
-                            }
-                            Err(e) => {
-                                error!("Failed to parse payment response: {}", e);
-                                false
-                            }
-                        }
-                    }
-                    Ok(other_type) => {
-                        error!(
-                            "Unexpected message type from Regional Admin: {:?}",
-                            other_type
-                        );
-                        false
-                    }
-                    Err(e) => {
-                        error!("Failed to read response from Regional Admin: {}", e);
-                        false
-                    }
-                }
-            } else {
-                error!("No TCP reader available for response");
-                false
-            }
-        })
-    }
-}
 
 #[allow(dead_code)]
 pub struct Pump {
@@ -125,6 +53,7 @@ pub struct Pump {
     pub self_addr: Option<Addr<Pump>>,
     pub regional_admin_addr: String,
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
+    pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
 }
 
 impl Actor for Pump {
@@ -156,6 +85,7 @@ impl Pump {
             last_election: None,
             regional_admin_addr,
             regional_admin_connection: None,
+            pending_card_results: HashMap::new(),
         }
     }
 
@@ -430,14 +360,118 @@ impl Pump {
     ) {
         let (mut reader, mut writer) = stream.into_split();
 
-        let (req_data, card_addr) =
-            match Self::parse_incoming_fuel_request_from_tcp(&mut reader).await {
-                Ok(v) => v,
-                Err(e) => {
-                    error!("parse error from {}: {}", peer_addr, e);
-                    return;
-                }
-            };
+        // First, read the message type to determine how to handle the connection
+        let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
+            Ok(mt) => mt,
+            Err(e) => {
+                error!("Failed to read msg type from {}: {}", peer_addr, e);
+                return;
+            }
+        };
+
+        match msg_type {
+            MsgType::GetPendingResult => {
+                Self::handle_get_pending_result(&mut reader, &mut writer, pump_addr).await;
+            }
+            MsgType::FuelRequest => {
+                Self::handle_fuel_request(&mut reader, &mut writer, peer_addr, pump_addr).await;
+            }
+            _ => {
+                error!("Unexpected MsgType received: {:?}", msg_type);
+            }
+        }
+    }
+
+    async fn handle_get_pending_result(
+        reader: &mut OwnedReadHalf,
+        writer: &mut OwnedWriteHalf,
+        pump_addr: Addr<Pump>,
+    ) {
+        let query = match TCPProtocol::receive_msg_from_reader::<GetPendingCardResult>(reader).await
+        {
+            Ok(q) => q,
+            Err(e) => {
+                error!("Failed to read GetPendingCardResult payload: {}", e);
+                return;
+            }
+        };
+
+        fuel_debug!("Checking for pending result for card {}", query.card_id);
+
+        let pending_result = pump_addr
+            .send(GetPendingCardResult {
+                card_id: query.card_id,
+            })
+            .await
+            .ok()
+            .flatten();
+
+        if let Some(result) = pending_result {
+            fuel_info!(
+                "Found pending result for card {}, sending response",
+                query.card_id
+            );
+            let _ = TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &result).await;
+
+            let _ = pump_addr
+                .send(RemovePendingCardResult {
+                    card_id: query.card_id,
+                })
+                .await;
+        } else {
+            fuel_debug!("No pending result found for card {}", query.card_id);
+            // Send a "no pending result" response
+            let empty_response = GasPumpYPFMessage::FuelComplete { success: false };
+            let _ =
+                TCPProtocol::send_with_writer(writer, MsgType::NoPendingResult, &empty_response)
+                    .await;
+        }
+    }
+
+    async fn handle_fuel_request(
+        reader: &mut OwnedReadHalf,
+        writer: &mut OwnedWriteHalf,
+        peer_addr: String,
+        pump_addr: Addr<Pump>,
+    ) {
+        // Parse the fuel request payload
+        let (req_data, card_addr) = match Self::parse_fuel_request_payload(reader).await {
+            Ok(v) => v,
+            Err(e) => {
+                error!("parse error from {}: {}", peer_addr, e);
+                return;
+            }
+        };
+
+        // Check if there are pending results for this card ID BEFORE processing the new request
+        let pending_result = pump_addr
+            .send(GetPendingCardResult {
+                card_id: req_data.card_id,
+            })
+            .await;
+
+        // If there's a pending result, send it first and remove it
+        if let Ok(Some(pending_msg)) = pending_result {
+            fuel_info!(
+                "Sending pending result to reconnected card {} at address {}",
+                req_data.card_id,
+                card_addr
+            );
+
+            let _ =
+                TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &pending_msg).await;
+
+            let _ = pump_addr
+                .send(RemovePendingCardResult {
+                    card_id: req_data.card_id,
+                })
+                .await;
+
+            // After sending pending result, close this connection since the card got its pending result
+            return;
+        }
+
+        // Process the new fuel request
         let ack = match pump_addr
             .send(crate::message::TcpFuelRequest {
                 request: req_data.clone(),
@@ -452,8 +486,57 @@ impl Pump {
             }
         };
 
-        if let Err(e) = Self::send_fuel_complete(&mut writer, ack).await {
+        //TODO SACAR ES POR TEST
+        tokio::time::sleep(Duration::from_secs(10)).await;
+
+        if let Err(e) = Self::send_fuel_complete(writer, ack).await {
             error!("failed to reply to card {}: {}", peer_addr, e);
+
+            // If we failed to send the response, store it as pending for this card
+            if ack {
+                let pending_response = GasPumpYPFMessage::FuelComplete { success: ack };
+                let _ = pump_addr
+                    .send(StorePendingCardResult {
+                        card_id: req_data.card_id,
+                        card_address: card_addr,
+                        result: pending_response,
+                    })
+                    .await;
+                fuel_info!(
+                    "Stored pending result for card {} due to send failure",
+                    req_data.card_id
+                );
+            }
+        }
+    }
+
+    async fn parse_fuel_request_payload(
+        reader: &mut OwnedReadHalf,
+    ) -> Result<(FuelRequestData, String), String> {
+        let msg = TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(reader)
+            .await
+            .map_err(|e| format!("failed to read FuelRequest payload: {}", e))?;
+
+        if let GasPumpYPFMessage::FuelRequest {
+            request,
+            card_address,
+        } = msg
+        {
+            Ok((request, card_address))
+        } else {
+            Err("unexpected GasPumpYPFMessage variant".to_string())
+        }
+    }
+
+    pub async fn parse_incoming_fuel_request_from_tcp(
+        reader: &mut tokio::net::tcp::OwnedReadHalf,
+    ) -> Result<(FuelRequestData, String), String> {
+        let msg_type = TCPProtocol::receive_msg_type_from_reader(reader)
+            .await
+            .map_err(|e| format!("failed to read msg type: {}", e))?;
+        match msg_type {
+            MsgType::FuelRequest => Self::parse_fuel_request_payload(reader).await,
+            _ => Err(format!("unexpected MsgType: {:?}", msg_type)),
         }
     }
 
@@ -575,31 +658,7 @@ impl Pump {
         }
     }
 
-    pub async fn parse_incoming_fuel_request_from_tcp(
-        reader: &mut tokio::net::tcp::OwnedReadHalf,
-    ) -> Result<(FuelRequestData, String), String> {
-        let msg_type = TCPProtocol::receive_msg_type_from_reader(reader)
-            .await
-            .map_err(|e| format!("failed to read msg type: {}", e))?;
-        match msg_type {
-            MsgType::FuelRequest => {
-                let msg = TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(reader)
-                    .await
-                    .map_err(|e| format!("failed to read FuelRequest payload: {}", e))?;
-                if let GasPumpYPFMessage::FuelRequest {
-                    request,
-                    card_address,
-                } = msg
-                {
-                    Ok((request, card_address))
-                } else {
-                    Err("unexpected GasPumpYPFMessage variant".to_string())
-                }
-            }
-            _ => Err(format!("unexpected MsgType: {:?}", msg_type)),
-        }
-    }
-
+    //TODO CHECK WHY POSITIVE WHEN NO CONECCTION TO ADMIN REGIONAL
     pub async fn send_fuel_complete(writer: &mut OwnedWriteHalf, ack: bool) -> Result<(), String> {
         let complete = GasPumpYPFMessage::FuelComplete { success: ack };
         TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &complete)
@@ -711,17 +770,19 @@ impl Pump {
         };
         let my_address = self.address.clone();
 
-        info!(
+        regional_admin_info!(
             "Pump {} connecting to Regional Admin at {}",
-            my_address, regional_addr
+            my_address,
+            regional_addr
         );
 
         actix::spawn(async move {
             match tokio::net::TcpStream::connect(&regional_addr).await {
                 Ok(stream) => {
-                    info!(
-                        "Pump {} connected to Regional Admin at {}",
-                        my_address, regional_addr
+                    regional_admin_info!(
+                        "Pump {} successfully connected to Regional Admin at {}",
+                        my_address,
+                        regional_addr
                     );
 
                     let (reader, writer) = stream.into_split();
@@ -736,9 +797,10 @@ impl Pump {
                     });
                 }
                 Err(e) => {
-                    error!(
+                    regional_admin_error!(
                         "Failed to connect to Regional Admin at {}: {}",
-                        regional_addr, e
+                        regional_addr,
+                        e
                     );
                     tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
                     pump_addr.do_send(ConnectToRegionalAdmin);
@@ -759,7 +821,7 @@ impl Pump {
     #[allow(dead_code)]
     fn start_expense_timeout(&mut self, ctx: &mut Context<Self>) {
         if !self.buffered_expenses_pump.is_empty() {
-            ctx.run_later(Duration::from_secs(5), |act, _ctx| {
+            ctx.run_later(Duration::from_secs(1), |act, _ctx| {
                 if !act.buffered_expenses_pump.is_empty() {
                     fuel_info!("Expense timeout - clearing pending expense");
                     act.buffered_expenses_pump.clear();
@@ -1469,12 +1531,18 @@ impl Handler<Expense> for Pump {
                     content: regional_msg,
                 };
 
+                regional_admin_info!(
+                    "Sending expense to Regional Admin: ${} for company {}",
+                    expense.total,
+                    expense.company_id
+                );
+
                 match regional_conn.send(send_msg).await {
                     Ok(payment_accepted) => {
-                        fuel_info!(
-                            "Received payment response for pump {}: accepted={}",
-                            pump_address,
-                            payment_accepted
+                        regional_admin_info!(
+                            "Regional Admin expense response: accepted={} for ${}",
+                            payment_accepted,
+                            expense.total
                         );
 
                         // Send confirmation to originating pump
@@ -1489,7 +1557,7 @@ impl Handler<Expense> for Pump {
                         payment_accepted
                     }
                     Err(e) => {
-                        error!("Failed to get response from Regional Admin: {}", e);
+                        regional_admin_error!("Failed to get response from Regional Admin: {}", e);
 
                         // Send failure to originating pump
                         if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
@@ -1504,7 +1572,7 @@ impl Handler<Expense> for Pump {
                     }
                 }
             } else {
-                error!(
+                regional_admin_error!(
                     "No Regional Admin connection available for pump {}",
                     pump_address
                 );
@@ -1604,8 +1672,8 @@ impl Handler<StoreRegionalAdminConnection> for Pump {
         msg: StoreRegionalAdminConnection,
         _ctx: &mut Self::Context,
     ) -> Self::Result {
-        info!(
-            "Storing Regional Admin connection for pump {}",
+        regional_admin_info!(
+            "Regional Admin connection established for pump {}",
             self.address
         );
         self.regional_admin_connection = Some(msg.connection);
@@ -1616,8 +1684,8 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
     type Result = ();
 
     fn handle(&mut self, _msg: ConnectToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
-        info!(
-            "Retrying connection to Regional Admin for pump {}",
+        regional_admin_info!(
+            "Retrying Regional Admin connection for pump {}",
             self.address
         );
         self.connect_to_regional_admin();
@@ -1640,5 +1708,110 @@ impl Handler<SendToRegionalAdmin> for Pump {
             self.connect_to_regional_admin();
             false
         }
+    }
+}
+
+//-------------------------------Admin rgional coneccion --------
+
+pub struct PumpRegionalAdminConnection {
+    writer: Option<OwnedWriteHalf>,
+    reader: Option<OwnedReadHalf>,
+}
+
+impl PumpRegionalAdminConnection {
+    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf) -> Self {
+        Self {
+            writer: Some(writer),
+            reader: Some(reader),
+        }
+    }
+}
+
+impl Actor for PumpRegionalAdminConnection {
+    type Context = Context<Self>;
+}
+
+impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnection {
+    type Result = ResponseFuture<bool>;
+
+    fn handle(
+        &mut self,
+        msg: crate::message::SendToRegionalAdmin,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
+        let mut writer = self.writer.take();
+        let mut reader = self.reader.take();
+
+        Box::pin(async move {
+            // Send the message
+            if let Some(ref mut w) = writer {
+                regional_admin_info!("Sending message to Regional Admin: {:?}", msg.msg_type);
+                let send_result =
+                    TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
+                if let Err(e) = send_result {
+                    regional_admin_error!("Failed to send to Regional Admin: {}", e);
+                    return false;
+                }
+            }
+
+            // Wait for response
+            if let Some(ref mut r) = reader {
+                match TCPProtocol::receive_msg_type_from_reader(r).await {
+                    Ok(MsgType::PaymentProcessed) => {
+                        match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(r).await {
+                            Ok(common::message::CompanyMessage::PaymentProcessed { accepted, .. }) => {
+                                regional_admin_info!("Regional Admin payment response: accepted={}", accepted);
+                                accepted
+                            }
+                            Err(e) => {
+                                regional_admin_error!("Failed to parse Regional Admin payment response: {}", e);
+                                false
+                            }
+                        }
+                    }
+                    Ok(other_type) => {
+                        regional_admin_error!(
+                            "Unexpected message type from Regional Admin: {:?}",
+                            other_type
+                        );
+                        false
+                    }
+                    Err(e) => {
+                        regional_admin_error!("Failed to read response from Regional Admin: {}", e);
+                        false
+                    }
+                }
+            } else {
+                regional_admin_error!("No TCP reader available for Regional Admin response");
+                false
+            }
+        }) // <-- Close Box::pin here
+    } // <-- Close fn handle here
+}
+
+impl Handler<GetPendingCardResult> for Pump {
+    type Result = Option<GasPumpYPFMessage>;
+
+    fn handle(&mut self, msg: GetPendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
+        self.pending_card_results
+            .get(&msg.card_id)
+            .map(|(msg, _addr)| msg.clone())
+    }
+}
+
+impl Handler<RemovePendingCardResult> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: RemovePendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
+        self.pending_card_results.remove(&msg.card_id);
+    }
+}
+
+impl Handler<StorePendingCardResult> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: StorePendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
+        self.pending_card_results
+            .insert(msg.card_id, (msg.result, msg.card_address));
     }
 }

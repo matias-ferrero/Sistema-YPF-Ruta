@@ -74,3 +74,69 @@ macro_rules! crash_info {
         }
     };
 }
+
+#[macro_export]
+macro_rules! regional_admin_info {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::info;
+            info!(target: "regional_admin", "{}", format!($($arg)*).magenta().bold())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! regional_admin_debug {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::debug;
+            debug!(target: "regional_admin", "{}", format!($($arg)*).magenta())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! regional_admin_error {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::error;
+            error!(target: "regional_admin", "{}", format!($($arg)*).red().bold())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! company_info {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::info;
+            info!("{}", format!($($arg)*).blue().bold())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! company_debug {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::debug;
+            debug!("{}", format!($($arg)*).blue())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! company_error {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::error;
+            error!("{}", format!($($arg)*).red().bold())
+        }
+    };
+}

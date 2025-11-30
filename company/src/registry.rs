@@ -1,5 +1,5 @@
 use actix::prelude::*;
-use log::info;
+use common::company_info;
 use std::collections::HashMap;
 
 use crate::company::CompanyHandler;
@@ -47,7 +47,7 @@ impl Handler<RegisterCompany> for RegistryActor {
     type Result = ();
 
     fn handle(&mut self, msg: RegisterCompany, _ctx: &mut Self::Context) {
-        info!("[REGISTRY] Registering company {}", msg.company_id);
+        company_info!("[REGISTRY] Registering company {}", msg.company_id);
         self.companies.insert(msg.company_id, msg.addr);
     }
 }

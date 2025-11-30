@@ -5,17 +5,21 @@ use serde::{Deserialize, Serialize};
  * Msg types used in the TCP Protocol as operation codes.
  * We could put #[repr(u8)] here for better serialization operation codes
  */
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum MsgType {
-    FuelRequest,
-    FuelComplete,
-    PumpExpense,
-    PaymentProcessed,
+    FuelRequest = 0,
+    FuelComplete = 1,
+    GetPendingResult = 2,
+    NoPendingResult = 3,
+    PumpExpense = 4,
+    PaymentProcessed = 5,
+    CardReconnect = 6,
     AskTotalBalance = 10,
     ChargeBalance = 11,
     CheckLimit = 12,
     EstablishCarBalance = 13,
     CheckExpenses = 14,
+    GetPendingCardResult = 15,
 }
 
 impl MsgType {
@@ -24,13 +28,17 @@ impl MsgType {
         match value {
             0 => Ok(MsgType::FuelRequest),
             1 => Ok(MsgType::FuelComplete),
-            2 => Ok(MsgType::PumpExpense),
-            3 => Ok(MsgType::PaymentProcessed),
+            2 => Ok(MsgType::GetPendingResult),
+            3 => Ok(MsgType::NoPendingResult),
+            4 => Ok(MsgType::PumpExpense),
+            5 => Ok(MsgType::PaymentProcessed),
+            6 => Ok(MsgType::CardReconnect),
             10 => Ok(MsgType::AskTotalBalance),
             11 => Ok(MsgType::ChargeBalance),
             12 => Ok(MsgType::CheckLimit),
             13 => Ok(MsgType::EstablishCarBalance),
             14 => Ok(MsgType::CheckExpenses),
+            15 => Ok(MsgType::GetPendingCardResult),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -58,7 +66,7 @@ pub struct FuelRequestData {
  * Messages used in the TCP protocol between GasPump and Card.
  */
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum GasPumpYPFMessage {
     FuelRequest {
         request: FuelRequestData,
@@ -67,6 +75,18 @@ pub enum GasPumpYPFMessage {
     FuelComplete {
         success: bool,
     },
+}
+
+#[allow(dead_code)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct StorePendingCardResult {
+    pub card_id: u32,
+    pub card_address: String,
+    pub result: GasPumpYPFMessage,
+}
+
+impl actix::Message for StorePendingCardResult {
+    type Result = ();
 }
 
 /*
@@ -92,6 +112,11 @@ pub enum CompanyMessage {
         expense: Expense,
         accepted: bool,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CardReconnect {
+    pub card_id: u32,
 }
 
 /*-------------------PUMP MESSAGES------------------------------- */
@@ -226,3 +251,17 @@ pub struct EstablishCarBalance {
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
 pub struct CheckExpenses;
+
+#[allow(dead_code)]
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
+#[rtype(result = "Option<GasPumpYPFMessage>")]
+pub struct GetPendingCardResult {
+    pub card_id: u32,
+}
+
+#[allow(dead_code)]
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct RemovePendingCardResult {
+    pub card_id: u32,
+}

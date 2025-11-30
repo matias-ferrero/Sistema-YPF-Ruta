@@ -247,6 +247,7 @@ dependencies = [
  "actix",
  "actix-rt",
  "actix_async_handler",
+ "colored",
  "common",
  "env_logger 0.10.2",
  "log",
@@ -458,6 +459,7 @@ checksum = "135b12329e5e3ce057a9f972339ea52bc954fe1e9358ef27f95e89716fbc5424"
 name = "integration-tests"
 version = "0.1.0"
 dependencies = [
+ "actix",
  "card",
  "colored",
  "common",
@@ -878,6 +880,7 @@ dependencies = [
  "actix-rt",
  "actix_async_handler",
  "bytes",
+ "colored",
  "common",
  "company",
  "env_logger 0.11.8",

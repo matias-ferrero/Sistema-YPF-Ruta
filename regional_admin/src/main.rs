@@ -6,6 +6,7 @@ pub mod regional_admin;
 use actix::Actor;
 
 use common::constants::{ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT};
+use common::{crash_info, election_info, leader_info};
 
 use crate::regional_admin::RegionalAdmin;
 
@@ -16,14 +17,14 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        eprintln!("Uso: regional_admin <regional_id>");
+        crash_info!("❌ Uso: regional_admin <regional_id>");
         return;
     }
 
     let regional_id: u32 = match args[1].parse() {
         Ok(id) => id,
         Err(_) => {
-            error!("Error: Regional ID must be a valid number");
+            crash_info!("❌ Error: Regional ID must be a valid number");
             return;
         }
     };
@@ -31,7 +32,11 @@ async fn main() {
     let port = REGIONAL_ADMIN_PORT;
     let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
-    println!("Iniciando RegionalAdmin en {}", listen_addr);
+    election_info!(
+        "🚀 Iniciando RegionalAdmin {} en {}",
+        regional_id,
+        listen_addr
+    );
 
     // 1. Instanciar el actor con la dirección que necesita
     let reg_admin = RegionalAdmin::new(regional_id, listen_addr.clone());
@@ -40,7 +45,10 @@ async fn main() {
     // que iniciará el listener de pumps y la conexión a Company Leader.
     let _ = reg_admin.start();
 
-    println!("Actix system running. Press Ctrl+C to stop.");
+    leader_info!(
+        "🎯 RegionalAdmin {} system running. Press Ctrl+C to stop.",
+        regional_id
+    );
     tokio::signal::ctrl_c().await.unwrap();
-    println!("Shutting down Actix system.");
+    crash_info!("🛑 Shutting down RegionalAdmin {} system.", regional_id);
 }

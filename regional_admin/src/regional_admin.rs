@@ -2,7 +2,8 @@ use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::tcp_protocol::TCPProtocol;
-use log::{debug, error};
+use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_info};
+use log::debug;
 use std::collections::HashMap;
 use tokio::io::AsyncWriteExt;
 use tokio::net::TcpListener;
@@ -30,6 +31,7 @@ pub struct RegionalAdmin {
 
 impl RegionalAdmin {
     pub fn new(id: u32, address: String) -> Self {
+        election_info!("Creating RegionalAdmin {} on {}", id, address);
         Self {
             address,
             id,
@@ -41,18 +43,26 @@ impl RegionalAdmin {
     pub fn start_pump_listener(&self, ctx: &mut Context<Self>) {
         let listen_address = self.address.clone();
         let admin_addr = ctx.address();
+        let regional_id = self.id;
+
+        election_info!(
+            "RegionalAdmin {} starting pump listener on {}",
+            regional_id,
+            listen_address
+        );
 
         actix::spawn(async move {
             let listener = match TcpListener::bind(&listen_address).await {
                 Ok(l) => {
-                    debug!(
-                        "RegionalAdmin listening for gas pumps on: {}",
+                    leader_info!(
+                        "RegionalAdmin {} listening for gas pumps on: {}",
+                        regional_id,
                         listen_address
                     );
                     l
                 }
                 Err(e) => {
-                    error!("Failed to bind TcpListener on {}: {}", listen_address, e);
+                    crash_info!("Failed to bind TcpListener on {}: {}", listen_address, e);
                     return;
                 }
             };
@@ -60,7 +70,11 @@ impl RegionalAdmin {
             loop {
                 match listener.accept().await {
                     Ok((stream, peer_address)) => {
-                        debug!("New gas pump connection accepted from: {}", peer_address);
+                        fuel_info!(
+                            "RegionalAdmin {} accepted gas pump connection from: {}",
+                            regional_id,
+                            peer_address
+                        );
                         let (reader, writer) = stream.into_split();
                         let conn_actor = RegionalAdminConnectionActor::start(
                             reader,
@@ -75,7 +89,11 @@ impl RegionalAdmin {
                         });
                     }
                     Err(e) => {
-                        error!("Failed to accept connection: {}", e);
+                        crash_info!(
+                            "RegionalAdmin {} failed to accept connection: {}",
+                            regional_id,
+                            e
+                        );
                         continue;
                     }
                 }
@@ -88,31 +106,34 @@ impl RegionalAdmin {
         let regional_id = self.id;
 
         let company_address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
-        debug!(
+        election_info!(
             "RegionalAdmin {} connecting to Company Leader at {}",
-            regional_id, company_address
+            regional_id,
+            company_address
         );
 
         actix::spawn(async move {
             match TCPProtocol::new(&company_address).await {
                 Ok(company_leader_tcp_protocol) => {
-                    debug!(
+                    leader_info!(
                         "RegionalAdmin {} connected to Company Leader at {}",
-                        regional_id, company_address
+                        regional_id,
+                        company_address
                     );
 
                     let (reader, mut writer) = company_leader_tcp_protocol.into_split();
 
                     let handshake = format!("REGIONAL {}\n", regional_id);
                     if let Err(e) = writer.write_all(handshake.as_bytes()).await {
-                        error!("Failed to send handshake to Company Leader: {}", e);
+                        crash_info!("Failed to send handshake to Company Leader: {}", e);
                         return;
                     }
                     if let Err(e) = writer.flush().await {
-                        error!("Failed to flush handshake to Company Leader: {}", e);
+                        crash_info!("Failed to flush handshake to Company Leader: {}", e);
                         return;
                     }
-                    debug!(
+
+                    election_debug!(
                         "RegionalAdmin {} sent handshake to Company Leader",
                         regional_id
                     );
@@ -129,9 +150,10 @@ impl RegionalAdmin {
                     });
                 }
                 Err(e) => {
-                    error!(
+                    crash_info!(
                         "Failed to connect to Company Leader at {}: {}",
-                        company_address, e
+                        company_address,
+                        e
                     );
                 }
             }
@@ -143,13 +165,13 @@ impl Actor for RegionalAdmin {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        debug!("RegionalAdmin actor started (ID: {})", self.id);
+        leader_info!("🚀 RegionalAdmin {} actor started", self.id);
         self.connect_to_company_leader(ctx);
         self.start_pump_listener(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        debug!("RegionalAdmin actor stopped");
+        crash_info!("💀 RegionalAdmin {} actor stopped", self.id);
     }
 }
 
@@ -157,9 +179,19 @@ impl Handler<PumpConnection> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: PumpConnection, _ctx: &mut Self::Context) -> Self::Result {
-        debug!("Storing connection for new pump: {}", msg.pump_address);
+        fuel_info!(
+            "📡 RegionalAdmin {} storing connection for pump: {}",
+            self.id,
+            msg.pump_address
+        );
         self.pump_connections
             .insert(msg.pump_address.clone(), msg.connection);
+
+        election_debug!(
+            "RegionalAdmin {} now has {} pump connections",
+            self.id,
+            self.pump_connections.len()
+        );
     }
 }
 
@@ -167,7 +199,7 @@ impl Handler<StoreCompanyConnection> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: StoreCompanyConnection, _ctx: &mut Self::Context) -> Self::Result {
-        debug!("Storing connection to Company Leader");
+        leader_info!("🏢 Storing connection to Company Leader");
         self.company_connection = Some(msg.connection);
     }
 }
@@ -176,8 +208,9 @@ impl Handler<PumpExpense> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: PumpExpense, _ctx: &mut Self::Context) -> Self::Result {
-        debug!(
-            "Processing expense from pump {}: company_id={}, card_id={}, total={}, date={}",
+        fuel_info!(
+            "💰 RegionalAdmin {} processing expense from pump {}: company_id={}, card_id={}, total=${}, date={}",
+            self.id,
             msg.pump_address,
             msg.expense.company_id,
             msg.expense.card_id,
@@ -193,13 +226,15 @@ impl Handler<PumpExpense> for RegionalAdmin {
 
             company_conn.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
 
-            debug!(
-                "Forwarded expense from pump '{}' to Company Leader",
+            fuel_debug!(
+                "✅ RegionalAdmin {} forwarded expense from pump '{}' to Company Leader",
+                self.id,
                 msg.pump_address
             );
         } else {
-            error!(
-                "No connection to Company Leader, cannot forward expense from pump '{}'",
+            crash_info!(
+                "❌ RegionalAdmin {} no connection found for Company Leader, cannot forward expense from pump '{}'",
+                self.id,
                 msg.pump_address
             );
         }
@@ -210,10 +245,25 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: CompanyPaymentProcessed, _ctx: &mut Self::Context) -> Self::Result {
-        debug!(
-            "Payment processed for pump '{}': company_id={}, card_id={}, total={}",
-            msg.gas_pump_address, msg.expense.company_id, msg.expense.card_id, msg.expense.total
-        );
+        if msg.accepted {
+            fuel_info!(
+                "✅ RegionalAdmin {} payment ACCEPTED for pump '{}': company_id={}, card_id={}, total=${}",
+                self.id,
+                msg.gas_pump_address,
+                msg.expense.company_id,
+                msg.expense.card_id,
+                msg.expense.total
+            );
+        } else {
+            crash_info!(
+                "❌ RegionalAdmin {} payment REJECTED for pump '{}': company_id={}, card_id={}, total=${}",
+                self.id,
+                msg.gas_pump_address,
+                msg.expense.company_id,
+                msg.expense.card_id,
+                msg.expense.total
+            );
+        }
 
         if let Some(conn_addr) = self.pump_connections.get(&msg.gas_pump_address) {
             let response = CompanyMessage::PaymentProcessed {
@@ -224,14 +274,23 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
 
             conn_addr.do_send(SendToClient::new(MsgType::PaymentProcessed, response));
 
-            debug!(
-                "Sent payment confirmation to pump '{}'",
+            fuel_debug!(
+                "📤 RegionalAdmin {} sent payment confirmation to pump '{}'",
+                self.id,
                 msg.gas_pump_address
             );
         } else {
-            error!(
-                "No connection found for pump '{}' to send payment confirmation",
+            crash_info!(
+                "❌ RegionalAdmin {} no connection found for pump '{}' to send payment confirmation",
+                self.id,
                 msg.gas_pump_address
+            );
+
+            // Log available pump connections for debugging
+            election_debug!(
+                "RegionalAdmin {} available pump connections: {:?}",
+                self.id,
+                self.pump_connections.keys().collect::<Vec<_>>()
             );
         }
     }
