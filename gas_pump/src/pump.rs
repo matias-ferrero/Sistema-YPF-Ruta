@@ -1,9 +1,9 @@
 use crate::message::PumpMessage;
 use crate::message::SendToRegionalAdmin;
 use crate::message::{
-    ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, GetLeaderInfo,
-    PaymentProcessedResponse, SetLeader, StoreRegionalAdminConnection, TcpFuelRequest,
-    TryNextRegionalAdmin, UpdatePumps,
+    ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, ExpenseWithOrigin,
+    GetLeaderInfo, PaymentProcessedResponse, SetLeader, StoreRegionalAdminConnection,
+    TcpFuelRequest, TryNextRegionalAdmin, UpdatePumps,
 };
 
 use actix::{Actor, Addr, Context, Handler, ResponseFuture};
@@ -58,6 +58,7 @@ pub struct Pump {
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
     pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
     pub card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
+    pub card_pump_mapping: HashMap<u32, String>, // card_id -> pump_address that has the card connection
 }
 
 impl Actor for Pump {
@@ -92,6 +93,7 @@ impl Pump {
             regional_admin_connection: None,
             pending_card_results: HashMap::new(),
             card_response_channels: HashMap::new(),
+            card_pump_mapping: HashMap::new(),
         }
     }
 
@@ -603,7 +605,7 @@ impl Pump {
 
     pub async fn process_fuel_request(
         request: FuelRequestData,
-        _card_address: String,
+        originating_pump_address: String,
         leader: Option<Addr<Pump>>,
         leader_port: Option<u32>,
         election: Option<&LeaderElection>,
@@ -623,7 +625,14 @@ impl Pump {
         if let Some(leader_addr) = leader {
             fuel_info!(" Sending expense to leader: {}", leader_port.unwrap_or(0));
 
-            match leader_addr.send(expense).await {
+            // Send ExpenseWithOrigin instead of plain Expense
+            match leader_addr
+                .send(crate::message::ExpenseWithOrigin {
+                    expense: expense.clone(),
+                    originating_pump: originating_pump_address,
+                })
+                .await
+            {
                 Ok(_) => {
                     fuel_info!(" Expense sent successfully to leader");
                     Ok(true)
@@ -650,7 +659,8 @@ impl Pump {
         peer_addr: &str,
         service_station_address: Option<Addr<Pump>>,
     ) -> Result<(), String> {
-        if let Ok(Some((req, card_addr_str))) = Self::receive_fuelrequest(buffer, peer_addr).await {
+        if let Ok(Some((req, _card_addr_str))) = Self::receive_fuelrequest(buffer, peer_addr).await
+        {
             let proto = FuelRequestData {
                 company_id: req.company_id,
                 card_id: req.card_id,
@@ -660,7 +670,7 @@ impl Pump {
             let leader_opt = service_station_address;
             match Self::process_fuel_request(
                 proto,
-                card_addr_str,
+                self.address.clone(),
                 leader_opt,
                 self.leader_port,
                 self.election.as_ref(),
@@ -1443,10 +1453,11 @@ impl Handler<TcpFuelRequest> for Pump {
         }
 
         let req = msg.request;
-        let card_addr = msg.card_address.clone();
+        let _card_addr = msg.card_address.clone();
         let leader_addr = self.leader_addr.clone();
         let leader_port = self.leader_port;
         let addr_pumps = self.addr_pumps.clone();
+        let my_address = self.address.clone();
         let my_port = self
             .address
             .rsplit(':')
@@ -1458,7 +1469,7 @@ impl Handler<TcpFuelRequest> for Pump {
         Box::pin(async move {
             match Pump::process_fuel_request(
                 req,
-                card_addr,
+                my_address,
                 leader_addr,
                 leader_port,
                 election.as_ref(),
@@ -1802,6 +1813,28 @@ impl Handler<Expense> for Pump {
         })
     }
 }
+
+// Handler for ExpenseWithOrigin (from non-leader pumps to leader)
+impl Handler<ExpenseWithOrigin> for Pump {
+    type Result = ResponseFuture<bool>;
+
+    fn handle(&mut self, msg: ExpenseWithOrigin, _ctx: &mut Self::Context) -> Self::Result {
+        fuel_info!(
+            "Leader pump received ExpenseWithOrigin from pump {}: card_id={}, total=${}",
+            msg.originating_pump,
+            msg.expense.card_id,
+            msg.expense.total
+        );
+
+        // Track which pump has the card connection for this card_id
+        self.card_pump_mapping
+            .insert(msg.expense.card_id, msg.originating_pump);
+
+        // Forward to the regular Expense handler
+        self.handle(msg.expense, _ctx)
+    }
+}
+
 /// Types of operations that can crash
 #[derive(Debug, Clone, Copy)]
 enum CrashableOperation {
@@ -2095,7 +2128,7 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
             msg.expense.card_id
         );
 
-        // Look up the response channel for this card_id
+        // Check if this pump has the card connection
         if let Some(sender) = self.card_response_channels.remove(&msg.expense.card_id) {
             fuel_info!(
                 "Sending payment result to waiting card {}: success={}",
@@ -2110,9 +2143,30 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
                     msg.expense.card_id
                 );
             }
+        } else if let Some(pump_address) = self.card_pump_mapping.remove(&msg.expense.card_id) {
+            // This is the leader - forward to the pump that has the card connection
+            regional_admin_info!(
+                "Leader forwarding PaymentProcessed to pump {} that has card {} connection",
+                pump_address,
+                msg.expense.card_id
+            );
+
+            // Extract port from address like "127.0.0.1:9001" -> 9001
+            if let Some(port_str) = pump_address.rsplit(':').next() {
+                if let Ok(port) = port_str.parse::<u32>() {
+                    if let Some(pump_addr) = self.addr_pumps.get(&port) {
+                        pump_addr.do_send(msg.clone());
+                    } else {
+                        regional_admin_error!(
+                            "Failed to find pump with port {} to forward PaymentProcessed",
+                            port
+                        );
+                    }
+                }
+            }
         } else {
             regional_admin_info!(
-                "⚠️ No waiting channel found for card_id {} - card may have timed out or disconnected",
+                "⚠️ No waiting channel or pump mapping found for card_id {} - card may have timed out or disconnected",
                 msg.expense.card_id
             );
         }

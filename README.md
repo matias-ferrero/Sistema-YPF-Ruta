@@ -340,7 +340,23 @@ struct RegionalAdmin {
 ### Surtidor (Pump)
 
 **Finalidad:**
-Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabildiad. Puede simular caídas y recuperación.
+Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión persistente con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabilidad. Puede simular caídas y recuperación.
+
+**Flujo de Procesamiento de Pagos:**
+Cuando una tarjeta solicita carga de combustible:
+1. La tarjeta se conecta al surtidor disponible (cualquiera, no necesariamente el líder)
+2. El surtidor **mantiene la conexión TCP abierta** esperando el resultado del pago
+3. Si no es líder, envía `ExpenseWithOrigin` al líder (incluye su dirección para respuesta)
+4. El líder envía el expense al Regional Admin
+5. Company procesa el pago y devuelve `PaymentProcessed` vía Regional Admin
+6. El mensaje `PaymentProcessedResponse` llega al líder
+7. Si el líder procesó la solicitud original: responde directamente a la tarjeta
+8. Si fue otro pump: el líder reenvía el mensaje al pump que tiene la conexión activa con la tarjeta (usando `card_pump_mapping`)
+9. El pump con la conexión envía `FuelComplete` a la tarjeta con el resultado real (accepted/rejected)
+
+**Campos de Coordinación de Respuestas:**
+- `card_response_channels`: HashMap que mapea `card_id` a canales oneshot. Permite que el pump espere asíncronamente la confirmación de pago real antes de responder a la tarjeta
+- `card_pump_mapping`: HashMap que mapea `card_id` al `pump_address` que tiene la conexión TCP con la tarjeta. Usado por el líder para reenviar respuestas de pago al pump correcto
 
 **Estado Interno:**
 
@@ -361,8 +377,12 @@ struct Pump {
     election: Option<LeaderElection>,
     last_election: Option<Instant>,
     self_addr: Option<Addr<Pump>>,
-    regional_admin_addr: String,
+    regional_admin_addrs: Vec<String>,
+    current_regional_admin_index: usize,
     regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
+    pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
+    card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
+    card_pump_mapping: HashMap<u32, String>,
 }
 ```
 
@@ -370,21 +390,27 @@ struct Pump {
 
 -   `TcpFuelRequest { request: FuelRequestData, card_address: String }`: Procesa una solicitud de carga de combustible recibida vía TCP
 -   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto
+-   `ExpenseWithOrigin { expense: Expense, originating_pump: String }`: (Solo líder) Recibe expense desde otro pump, registra qué pump tiene la conexión con la tarjeta
+-   `PaymentProcessedResponse { accepted: bool, expense: Expense }`: Recibe confirmación de pago desde Regional Admin. Si tiene la conexión con la tarjeta, envía resultado; si es líder, reenvía al pump correcto
+-   `StoreCardResponseChannel { card_id: u32, sender: oneshot::Sender<bool> }`: Almacena canal para notificar resultado de pago a conexión TCP esperando
 -   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully
 -   `SetLeader { leader_port: u32 }`: Establece quién es el líder actual
 -   `Coordinator { sender_port: u32 }`: Recibe notificación de nuevo coordinador
 -   `GetLeaderInfo { requester_port: u32 }`: Devuelve el puerto del líder actual
--   `FindLeader { requester_port: u32 }`: Busca información del líder
 -   `UpdatePumps { addr_pumps: HashMap<u32, Addr<Pump>> }`: Actualiza la lista de surtidores disponibles
 -   `SetAddress { address: String }`: Configura la dirección del surtidor
 -   `Start`: Inicia el listener TCP para recibir conexiones de tarjetas
 -   `SetSelfAddr { addr: Addr<Pump> }`: Almacena su propia dirección
 -   `ExpenseConfirmed { pump_id: usize, state: bool }`: Confirma que un gasto fue procesado
 -   `StoreRegionalAdminConnection { connection: Addr<PumpRegionalAdminConnection> }`: Almacena conexión al administrador regional
--   `ConnectToRegionalAdmin`: Reintenta conexión al administrador regional
+-   `ConnectToRegionalAdmin`: Conecta o reintenta conexión al administrador regional
 -   `SendToRegionalAdmin { msg_type: MsgType, content: RegionalAdminMessage }`: Envía mensaje al administrador regional
+-   `TryNextRegionalAdmin { failed_address: String, ... }`: Intenta conectar al siguiente Regional Admin en la lista tras fallo
 -   `CrashRecovery`: Maneja recuperación después de una caída simulada
 -   `RandomCrashTrigger`: Dispara caídas aleatorias del sistema
+-   `GetPendingCardResult { card_id: u32 }`: Consulta si hay resultado pendiente para una tarjeta
+-   `RemovePendingCardResult { card_id: u32 }`: Elimina resultado pendiente tras entregarlo
+-   `StorePendingCardResult { card_id: u32, result: GasPumpYPFMessage, card_address: String }`: Almacena resultado cuando no se pudo enviar a la tarjeta
 
 ---
 

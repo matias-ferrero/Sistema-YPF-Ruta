@@ -171,3 +171,10 @@ pub struct PaymentProcessedResponse {
     pub accepted: bool,
     pub expense: Expense,
 }
+
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "bool")]
+pub struct ExpenseWithOrigin {
+    pub expense: Expense,
+    pub originating_pump: String,
+}
