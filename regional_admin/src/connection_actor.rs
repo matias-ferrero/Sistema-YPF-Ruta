@@ -6,23 +6,11 @@ use log::{debug, error};
 use serde::Serialize;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
-use crate::message::{CompanyPaymentProcessed, PumpExpense};
+use crate::message::*;
 use crate::regional_admin::RegionalAdmin;
 
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct SendToClient<T: Serialize + 'static> {
-    pub msg_type: MsgType,
-    pub msg: T,
-}
-
-impl<T: Serialize + 'static> SendToClient<T> {
-    pub fn new(msg_type: MsgType, msg: T) -> Self {
-        Self { msg_type, msg }
-    }
-}
-
 pub struct RegionalAdminConnectionActor {
+    admin_addr: Addr<RegionalAdmin>,
     writer: Option<OwnedWriteHalf>,
 }
 
@@ -40,6 +28,7 @@ impl RegionalAdminConnectionActor {
             Self::spawn_reader_task(reader, admin_addr.clone(), peer_address.clone(), conn_addr);
 
             Self {
+                admin_addr: admin_addr.clone(),
                 writer: Some(writer),
             }
         })
@@ -97,16 +86,28 @@ impl RegionalAdminConnectionActor {
         peer_address: &str,
     ) -> bool {
         match TCPProtocol::receive_msg_from_reader::<RegionalAdminMessage>(reader).await {
-            Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
-                fuel_info!("💰 Received PumpExpense from {}: company_id={}, total=${}", pump_address, expense.company_id, expense.total);
-                let pump_expense = PumpExpense::with_connection(
-                    pump_address.clone(),
-                    expense,
-                    conn_addr.clone(),
+            Ok(RegionalAdminMessage::PumpExpense {
+                pump_address,
+                expense,
+            }) => {
+                fuel_info!(
+                    "💰 Received PumpExpense from {}: company_id={}, total=${}",
+                    pump_address,
+                    expense.company_id,
+                    expense.total
                 );
+                let pump_expense =
+                    PumpExpense::with_connection(pump_address.clone(), expense, conn_addr.clone());
 
                 admin_addr.do_send(pump_expense);
                 false
+            }
+            Ok(_) => {
+                crash_info!(
+                    "❌ Unexpected message while parsing PumpExpense from {}",
+                    peer_address
+                );
+                true
             }
             Err(e) => {
                 crash_info!("❌ Error parsing PumpExpense from {}: {}", peer_address, e);
@@ -121,21 +122,38 @@ impl RegionalAdminConnectionActor {
         peer_address: &str,
     ) -> bool {
         match TCPProtocol::receive_msg_from_reader::<CompanyMessage>(reader).await {
-            Ok(CompanyMessage::PaymentProcessed { pump_address, expense, accepted }) => {
+            Ok(CompanyMessage::PaymentProcessed {
+                pump_address,
+                expense,
+                accepted,
+            }) => {
                 if accepted {
-                    fuel_info!("✅ Received PaymentProcessed ACCEPTED from {}: pump={}, total=${}",
-                        peer_address, pump_address, expense.total);
+                    fuel_info!(
+                        "✅ Received PaymentProcessed ACCEPTED from {}: pump={}, total=${}",
+                        peer_address,
+                        pump_address,
+                        expense.total
+                    );
                 } else {
-                    crash_info!("❌ Received PaymentProcessed REJECTED from {}: pump={}, total=${}",
-                        peer_address, pump_address, expense.total);
+                    crash_info!(
+                        "❌ Received PaymentProcessed REJECTED from {}: pump={}, total=${}",
+                        peer_address,
+                        pump_address,
+                        expense.total
+                    );
                 }
 
-                let payment_processed = CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
+                let payment_processed =
+                    CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
                 admin_addr.do_send(payment_processed);
                 false
             }
             Err(e) => {
-                crash_info!("❌ Error parsing PaymentProcessed from {}: {}", peer_address, e);
+                crash_info!(
+                    "❌ Error parsing PaymentProcessed from {}: {}",
+                    peer_address,
+                    e
+                );
                 true
             }
         }
@@ -153,7 +171,8 @@ impl Actor for RegionalAdminConnectionActor {
     type Context = Context<Self>;
 }
 
-impl<T: Serialize + 'static> Handler<SendToClient<T>> for RegionalAdminConnectionActor {
+// TODO: Remove this handler if not needed
+impl<T: Serialize + Send + 'static> Handler<SendToClient<T>> for RegionalAdminConnectionActor {
     type Result = ();
 
     fn handle(&mut self, msg: SendToClient<T>, ctx: &mut Self::Context) -> Self::Result {
@@ -164,21 +183,104 @@ impl<T: Serialize + 'static> Handler<SendToClient<T>> for RegionalAdminConnectio
             let fut = async move {
                 let send_result =
                     TCPProtocol::send_with_writer(&mut writer, msg_type.clone(), &msg.msg).await;
+                let is_ok = send_result.is_ok();
                 process_result(send_result, msg_type.clone());
-                (writer, msg_type)
+                (writer, is_ok)
             }
             .into_actor(self)
-            .map(|(writer, msg_type), actor, _ctx| {
+            .map(|(writer, is_ok), actor, _ctx| {
                 actor.writer = Some(writer);
-                fuel_debug!(
-                    "✅ ConnectionActor message {:?} sent successfully",
-                    msg_type
-                );
+
+                if !is_ok {
+                    crash_info!(
+                        "❌ ConnectionActor failed to send message - connection may be broken"
+                    );
+                }
             });
 
             ctx.wait(fut);
         } else {
             crash_info!("❌ ConnectionActor TCP writer not available - cannot send message");
+        }
+    }
+}
+
+impl Handler<SendPaymentProcessedToPump> for RegionalAdminConnectionActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: SendPaymentProcessedToPump, ctx: &mut Self::Context) -> Self::Result {
+        fuel_debug!(
+            "📤 ConnectionActor sending PaymentProcessed to pump '{}'",
+            msg.pump_address
+        );
+
+        if let Some(mut writer) = self.writer.take() {
+            let pump_address = msg.pump_address.clone();
+            let expense = msg.expense.clone();
+            let accepted = msg.accepted;
+            let admin_addr = self.admin_addr.clone();
+
+            let response = CompanyMessage::PaymentProcessed {
+                pump_address: pump_address.clone(),
+                expense: expense.clone(),
+                accepted,
+            };
+
+            let fut = async move {
+                let send_result =
+                    TCPProtocol::send_with_writer(&mut writer, MsgType::PaymentProcessed, &response).await;
+                (writer, send_result, pump_address, expense, accepted, admin_addr)
+            }
+            .into_actor(self)
+            .map(|(writer, send_result, pump_address, expense, accepted, admin_addr), actor, _ctx| {
+                actor.writer = Some(writer);
+
+                match send_result {
+                    Ok(_) => {
+                        fuel_debug!(
+                            "✅ ConnectionActor PaymentProcessed sent successfully to pump '{}'",
+                            pump_address
+                        );
+
+                        admin_addr.do_send(SendToPumpSuccess {
+                            pump_address: pump_address.clone(),
+                            expense: expense.clone(), // TODO: ID for each message
+                        });
+                    }
+                    Err(e) => {
+                        error!(
+                            "❌ Failed to send PaymentProcessed to pump '{}': {:?}",
+                            pump_address,
+                            e
+                        );
+                        crash_info!(
+                            "❌ ConnectionActor failed to send to pump '{}' - connection broken",
+                            pump_address
+                        );
+
+                        admin_addr.do_send(SendToPumpFailed {
+                            pump_address,
+                            msg_type: MsgType::PaymentProcessed,
+                            expense,
+                            accepted,
+                        });
+                    }
+                }
+            });
+
+            ctx.wait(fut);
+        } else {
+            crash_info!(
+                "❌ ConnectionActor TCP writer not available for pump '{}' - notifying to buffer",
+                msg.pump_address
+            );
+
+            self.admin_addr.do_send(SendToPumpFailed {
+                pump_address: msg.pump_address,
+                msg_type: MsgType::PaymentProcessed,
+                expense: msg.expense,
+                accepted: msg.accepted,
+            });
         }
     }
 }

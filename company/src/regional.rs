@@ -23,7 +23,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task;
 use tokio_util::sync::CancellationToken;
 
-use crate::company::ProcessPumpExpense;
+use crate::company::{PaymentProcessedAck, ProcessPumpExpense};
 use crate::persistence::*;
 #[allow(unused_imports)]
 use crate::registry::{GetCompanyAddr, RegistryActor};
@@ -33,6 +33,13 @@ use common::tcp_protocol::TCPProtocol;
 #[derive(Message)]
 #[rtype(result = "()")]
 pub struct ForwardPumpExpense {
+    pub pump_address: String,
+    pub expense: Expense,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ForwardPaymentAck {
     pub pump_address: String,
     pub expense: Expense,
 }
@@ -88,10 +95,26 @@ impl RegionalAdminHandler {
                                     match TCPProtocol::receive_msg_from_reader(&mut reader).await {
                                         Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
                                             addr.do_send(ForwardPumpExpense { pump_address, expense });
-                                            break;
+                                        }
+                                        Ok(RegionalAdminMessage::PaymentProcessedAck { .. }) => {
+                                            regional_admin_debug!("Unexpected PaymentProcessedAck while parsing PumpExpense");
                                         }
                                         Err(e) => {
                                             regional_admin_debug!("Error parsing PumpExpense: {}", e);
+                                            break;
+                                        }
+                                    }
+                                }
+                                MsgType::PaymentProcessedAck => {
+                                    match TCPProtocol::receive_msg_from_reader(&mut reader).await {
+                                        Ok(RegionalAdminMessage::PaymentProcessedAck { pump_address, expense }) => {
+                                            addr.do_send(ForwardPaymentAck { pump_address, expense });
+                                        }
+                                        Ok(RegionalAdminMessage::PumpExpense { .. }) => {
+                                            regional_admin_debug!("Unexpected PumpExpense while parsing PaymentProcessedAck");
+                                        }
+                                        Err(e) => {
+                                            regional_admin_debug!("Error parsing PaymentProcessedAck: {}", e);
                                             break;
                                         }
                                     }
@@ -112,23 +135,16 @@ impl RegionalAdminHandler {
         });
     }
 
-    pub fn send_msg<T: serde::Serialize>(
+    pub fn send_msg<T: serde::Serialize + Clone + 'static>(
         &mut self,
         ctx: &mut Context<Self>,
         msg_type: MsgType,
         payload: &T,
     ) {
-        let serialized = match serde_json::to_string(payload) {
-            Ok(s) => s,
-            Err(e) => {
-                regional_admin_error!("serialize error: {}", e);
-                return;
-            }
-        };
-
         if let Some(mut writer) = self.writer.take() {
+            let payload_clone = payload.clone();
             let fut = async move {
-                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
+                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_clone).await;
                 (writer, res)
             }
             .into_actor(self)
@@ -195,7 +211,8 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
         let registry = self.registry.clone();
         let expense_copy = msg.expense.clone();
         let expense = msg.expense;
-        let pump_address = msg.pump_address;
+        let pump_address = msg.pump_address.clone();
+        let pump_address_for_response = msg.pump_address;
 
         // 1) Pedir CompanyHandler al registry
         async move {
@@ -204,22 +221,24 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                 .await
                 .unwrap_or(None);
 
-            (maybe_company_addr, expense)
+            (maybe_company_addr, expense, pump_address)
         }
         .into_actor(self)
-        .then(|(maybe_company_addr, expense), actor, ctx| {
+        .then(|(maybe_company_addr, expense, pump_address), actor, ctx| {
             if let Some(company_addr) = maybe_company_addr {
                 // 2) Forwardear gasto al CompanyHandler
                 async move {
-                    company_addr
+                    let result = company_addr
                         .send(ProcessPumpExpense {
+                            pump_address: pump_address.clone(),
                             expense: expense_copy,
                         })
                         .await
-                        .unwrap_or(false)
+                        .unwrap_or(false);
+                    (result, pump_address, expense)
                 }
                 .into_actor(actor)
-                .map(|response, actor, ctx| {
+                .map(|(response, pump_address, expense), actor, ctx| {
                     // 3) Enviar respuesta al RegionalAdmin
                     actor.send_msg(
                         ctx,
@@ -235,7 +254,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
             } else {
                 // Empresa no encontrada
                 let fail = CompanyMessage::PaymentProcessed {
-                    pump_address,
+                    pump_address: pump_address_for_response,
                     expense,
                     accepted: false,
                 };
@@ -244,6 +263,49 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
 
             async {}.into_actor(actor)
         })
+        .spawn(ctx);
+    }
+}
+
+impl Handler<ForwardPaymentAck> for RegionalAdminHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: ForwardPaymentAck, ctx: &mut Self::Context) {
+        let company_id = msg.expense.company_id;
+        let registry = self.registry.clone();
+        let expense = msg.expense.clone();
+        let pump_address = msg.pump_address.clone();
+
+        // Forward ACK to the appropriate CompanyHandler
+        async move {
+            let addr = registry
+                .send(GetCompanyAddr { company_id })
+                .await
+                .unwrap_or(None);
+            (addr, company_id, pump_address, expense)
+        }
+        .into_actor(self)
+        .then(
+            |(maybe_company_addr, company_id, pump_address, expense), _actor, _ctx| {
+                if let Some(company_addr) = maybe_company_addr {
+                    regional_admin_debug!(
+                        "Forwarding PaymentAck to Company {} for pump '{}'",
+                        company_id,
+                        pump_address
+                    );
+                    company_addr.do_send(PaymentProcessedAck {
+                        pump_address,
+                        expense,
+                    });
+                } else {
+                    regional_admin_error!(
+                        "Cannot forward PaymentProcessedAck: Company {} not found",
+                        company_id
+                    );
+                }
+                async {}.into_actor(_actor)
+            },
+        )
         .spawn(ctx);
     }
 }

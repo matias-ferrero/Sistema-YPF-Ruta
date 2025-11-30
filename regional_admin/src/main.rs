@@ -28,7 +28,7 @@ async fn main() {
         }
     };
 
-    let port = REGIONAL_ADMIN_PORT + regional_id as u32;
+    let port = REGIONAL_ADMIN_PORT; // TODO: + regional_id as u32
     let listen_address = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
     election_info!(

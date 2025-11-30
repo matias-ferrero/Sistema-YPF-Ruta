@@ -16,15 +16,37 @@ pub struct Card {
     pub gastos_recientes: Vec<Expense>, // Lista de gastos asociados a esta tarjeta
 }
 
+// ----------------------------------------------------
+// Struct for pending confirmation (WAL entry)
+// ----------------------------------------------------
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PendingConfirmation {
+    pub pump_address: String,
+    pub expense: Expense,
+    pub accepted: bool,
+    pub timestamp: u64, // Unix timestamp in seconds
+    pub retry_count: u32,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct CompanyStateData {
     pub balance: u32,
     pub cards: HashMap<u32, Card>,
+    #[serde(default)]
+    pub pending_confirmations: HashMap<String, PendingConfirmation>,
 }
 
 impl CompanyStateData {
-    pub fn from_handler(balance: u32, cards: HashMap<u32, Card>) -> Self {
-        Self { balance, cards }
+    pub fn from_handler(
+        balance: u32,
+        cards: HashMap<u32, Card>,
+        pending_confirmations: HashMap<String, PendingConfirmation>,
+    ) -> Self {
+        Self {
+            balance,
+            cards,
+            pending_confirmations,
+        }
     }
 }
 

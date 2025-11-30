@@ -742,3 +742,94 @@ Esta sección detalla los cambios implementados respecto al diseño original pro
 -   Mayor resiliencia ante fallos de red
 -   Prevenir pérdida de datos de transacciones
 -   Mejor distribución de responsabilidades
+
+### 4. **Sistema de Garantía de Entrega con Persistencia y Buffering**
+
+**Diseño Original:**
+
+-   No se especificaba un mecanismo formal de garantía de entrega
+-   Sin persistencia de mensajes en tránsito
+
+**Implementación Actual:**
+
+El sistema implementa una arquitectura de tres capas para garantizar la entrega de mensajes `PaymentProcessed` desde Company hacia Pumps, incluso ante fallos de red o caídas de componentes:
+
+#### **Capa 1: Company (Persistencia Durable)**
+
+-   **Persistencia en JSON** del estado completo de la empresa en disco (`data/<company_id>.json`)
+-   **HashMap de confirmaciones pendientes** (`pending_confirmations`) persiste junto con balance y tarjetas
+-   Cada confirmación pendiente incluye: `pump_address`, `expense`, `accepted`, `timestamp`, `retry_count`
+-   **Carga automática** del estado al iniciar (incluyendo confirmaciones pendientes)
+-   **Reintento periódico** cada 5 segundos de confirmaciones pendientes (máx. 10 reintentos)
+-   **Persistencia inmediata** tras cada cambio de estado (nueva confirmación o incremento de retry_count)
+
+**Estructura de PendingConfirmation:**
+```rust
+struct PendingConfirmation {
+    pump_address: String,
+    expense: Expense,
+    accepted: bool,
+    timestamp: u64,      // Unix timestamp en segundos
+    retry_count: u32,    // Contador de reintentos
+}
+```
+
+**Clave única de confirmación:**
+```
+"{pump_address}:{company_id}:{card_id}:{total}:{date}"
+```
+
+**Flujo de persistencia:**
+1. Company procesa expense (`ProcessPumpExpense`)
+2. **Antes** de enviar: Crea `PendingConfirmation` con `retry_count=0`
+3. Agrega al HashMap `pending_confirmations` con clave única
+4. **Persiste estado completo** a JSON en disco
+5. Envía mensaje `PaymentProcessed` al RegionalAdmin (TODO: implementar envío)
+6. Al recibir `PaymentProcessedAck` del Pump: Remueve de `pending_confirmations` y persiste
+7. Cada 5 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
+
+#### **Capa 2: RegionalAdmin (Buffer en Memoria)**
+
+-   **Stateless por diseño:** No persiste datos en disco
+-   **Buffer temporal** para mensajes cuando la conexión al Pump está caída
+-   **Estructura:** `HashMap<String, Vec<PendingMessage>>` indexado por `pump_address`
+
+**PendingMessage:**
+```rust
+struct PendingMessage {
+    msg_type: MsgType,
+    message: PendingMessageType, // Enum con PaymentProcessed, etc.
+    timestamp: u64,
+}
+```
+
+**Lógica de buffering:**
+-   Se buffera mensaje si:
+    1. **Connection actor no establecido:** `pump_connections.get(pump_address).is_none()` al recibir `CompanyPaymentProcessed`
+    2. **Writer no disponible:** `ConnectionActor` detecta `writer.is_none()` al intentar enviar
+    3. **Falla envío TCP:** `TCPProtocol::send_with_writer()` retorna error, el `ConnectionActor` envía `SendToPumpFailed`
+-   **Reintento periódico:** Cada 5 segundos (vía `run_interval`) verifica pumps reconectados y reenvía mensajes bufferados
+-   **Reenvío en reconexión:** Al recibir `PumpConnection`, entrega inmediatamente todos los mensajes pendientes para ese pump
+-   **ACK a Company:** Solo envía `PaymentProcessedAck` tras confirmación exitosa (`SendToPumpSuccess`)
+
+**Notificaciones de falla/éxito:**
+-   `SendToPumpFailed { pump_address, msg_type, expense, accepted }`: Notifica al RegionalAdmin cuando:
+    - El writer TCP no está disponible (`writer.is_none()`)
+    - El envío TCP falla (`TCPProtocol::send_with_writer` retorna error)
+-   `SendToPumpSuccess { pump_address, expense }`: Notifica al RegionalAdmin tras envío TCP exitoso
+    - RegionalAdmin envía `PaymentProcessedAck` a Company solo tras recibir este mensaje
+
+#### **Capa 3: Pump (Procesamiento de Confirmaciones)**
+
+-   **Buffer local de expenses** (`buffered_expenses_pump`) antes de enviar al líder
+-   **Mailbox de expenses en el líder** (`mailbox_expenses_lider`) recibe expenses de todos los pumps
+-   **Recepción de PaymentProcessed:** El pump recibe confirmación del RegionalAdmin vía TCP
+-   **Procesamiento simple:** No implementa deduplicación explícita actualmente
+-   **Respuesta al RegionalAdmin:** Confirma recepción de `PaymentProcessed`
+
+**Limitaciones conocidas:**
+
+-   **No hay deduplicación en Pump:** Mensajes reenviados múltiples veces podrían procesarse duplicadamente
+-   **Envío desde Company no implementado:** El TODO indica que falta implementar el envío real de `PaymentProcessed` al RegionalAdmin
+-   **Max 10 reintentos:** Confirmaciones que superan este límite se registran en logs pero no se eliminan del estado persistido
+
