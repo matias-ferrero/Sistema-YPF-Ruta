@@ -276,7 +276,7 @@ impl CompanyHandler {
         let amount = new_gasto.total;
 
         company_info!(
-            "[CompanyHandler {}] → Expense received: card_id={}, total={}, date={}",
+            "[CompanyHandler {}] Expense received: card_id={}, total={}, date={}",
             self.company_id,
             new_gasto.card_id,
             amount,
@@ -296,7 +296,7 @@ impl CompanyHandler {
         // if card is not registered, register it automatically
         let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
             company_info!(
-                "[CompanyHandler {}] → Card {} not found. Registering new card...",
+                "[CompanyHandler {}] → Card ID {} not found. Registering new card...",
                 self.company_id,
                 new_gasto.card_id
             );
@@ -309,7 +309,7 @@ impl CompanyHandler {
         });
 
         company_debug!(
-            "[CompanyHandler {}] Current state of Card {}: actual_balance={}",
+            "[CompanyHandler {}] Current state of Card ID {}: actual_balance={}",
             self.company_id,
             new_gasto.card_id,
             card.saldo_actual
@@ -318,7 +318,7 @@ impl CompanyHandler {
         // check per-card limit first
         if card.saldo_actual < amount {
             company_info!(
-                "[CompanyHandler {}] Limit reached in Card {}: card_balance={}, price={}",
+                "[CompanyHandler {}] Limit reached in Card ID {}: card_balance={}, price={}",
                 self.company_id,
                 new_gasto.card_id,
                 card.saldo_actual,
@@ -326,7 +326,7 @@ impl CompanyHandler {
             );
 
             return Err(format!(
-                "Limit reached! Card {} has only {} available (requested {}).",
+                "Limit reached! Card ID {} has only {} available (requested {}).",
                 new_gasto.card_id, card.saldo_actual, amount
             ));
         }
