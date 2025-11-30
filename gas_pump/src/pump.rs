@@ -396,7 +396,7 @@ impl Pump {
             }
         };
 
-        fuel_info!("Checking for pending result for card {}", query.card_id);
+        fuel_debug!("Checking for pending result for card {}", query.card_id);
 
         let pending_result = pump_addr
             .send(GetPendingCardResult {
@@ -419,7 +419,7 @@ impl Pump {
                 })
                 .await;
         } else {
-            fuel_info!("No pending result found for card {}", query.card_id);
+            fuel_debug!("No pending result found for card {}", query.card_id);
             // Send a "no pending result" response
             let empty_response = GasPumpYPFMessage::FuelComplete { success: false };
             let _ =
@@ -503,7 +503,7 @@ impl Pump {
                     })
                     .await;
                 fuel_info!(
-                    "Stored pending result for card {} due to send failure with pump address",
+                    "Stored pending result for card {} due to send failure",
                     req_data.card_id
                 );
             }

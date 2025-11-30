@@ -31,20 +31,20 @@ impl CardClient {
     }
 
     pub async fn run(&self) -> Result<()> {
-        println!("🔍 Checking for pending results...");
+        debug!("Checking for pending results...");
         if let Some((pump_addr, pending_msg)) = self.check_pending_result_broadcast().await? {
             println!(
-                "✅ Resultado pendiente recibido de {}: {:?}",
+                "Pending result received from {}: {:?}",
                 pump_addr, pending_msg
             );
         }
 
-        println!("🔍 Looking for available gas pump...");
+        debug!("Looking for available gas pump...");
         //TODO ask for provincia entonces es variable este tope
         let gas_pump_address = self
             .find_available_gas_pump(ADDRESS_SERVICE_STATION, 9000, 9010)
             .await?;
-        println!("⛽ Gas pump chosen: {:?}", gas_pump_address);
+        println!("⛽ Gas pump chosen: {}", gas_pump_address);
 
         // Create card actor and process fuel request
         let (tx, mut rx) = mpsc::unbounded_channel::<FuelComplete>();
@@ -70,16 +70,16 @@ impl CardClient {
     ) -> Result<String> {
         for port in start_port..=end_port {
             let addr = format!("{}:{}", base_addr, port);
-            println!("🔍 Trying to connect to {}...", addr);
+            debug!("Trying to connect to {}...", addr);
 
             match tokio::net::TcpStream::connect(&addr).await {
                 Ok(stream) => {
-                    println!("⛽ Gas pump found at {}", addr);
+                    debug!("Gas pump found at {}", addr);
                     drop(stream);
                     return Ok(addr);
                 }
                 Err(_) => {
-                    println!("❌ No pump at {}", addr);
+                    debug!("No pump at {}", addr);
                     continue;
                 }
             }
@@ -110,7 +110,7 @@ impl CardClient {
         match rx.recv().await {
             Some(fuel_complete) => {
                 if fuel_complete.success {
-                    println!("✅ Charge completed");
+                    println!("✅ Charge completed successfully");
                 } else {
                     eprintln!("❌ Charge failed");
                 }
@@ -121,7 +121,7 @@ impl CardClient {
         }
     }
     async fn check_pending_result_broadcast(&self) -> Result<Option<(String, GasPumpYPFMessage)>> {
-        print!("¿Tiene gastos pendientes? (yes/no): ");
+        print!("Do you have pending expenses? (yes/no): ");
         stdout().flush()?;
         let mut answer = String::new();
         stdin().read_line(&mut answer)?;
@@ -131,9 +131,7 @@ impl CardClient {
             return Ok(None);
         }
 
-        print!(
-            "Ingrese direcciones de pumps separadas por coma (ej: 127.0.0.1:9001,127.0.0.1:9002): "
-        );
+        print!("Enter pump addresses separated by comma (e.g: 127.0.0.1:9001,127.0.0.1:9002): ");
         stdout().flush()?;
         let mut pumps_input = String::new();
         stdin().read_line(&mut pumps_input)?;
@@ -145,7 +143,7 @@ impl CardClient {
             .collect();
 
         for pump_addr in pump_addresses {
-            println!("Consultando pump {}...", pump_addr);
+            debug!("Querying pump {}...", pump_addr);
 
             match tokio::net::TcpStream::connect(&pump_addr).await {
                 Ok(stream) => {
@@ -160,12 +158,12 @@ impl CardClient {
                     )
                     .await
                     {
-                        println!("❌ Error sending to pump {}: {}", pump_addr, e);
+                        debug!("Error sending to pump {}: {}", pump_addr, e);
                         continue;
                     }
                     drop(writer);
 
-                    println!("📡 Waiting for response from pump {}...", pump_addr);
+                    debug!("Waiting for response from pump {}...", pump_addr);
 
                     // First read the message type
                     let response_msg_type = match timeout(
@@ -176,11 +174,11 @@ impl CardClient {
                     {
                         Ok(Ok(msg_type)) => msg_type,
                         Ok(Err(e)) => {
-                            println!("❌ Error reading message type: {}", e);
+                            debug!("Error reading message type: {}", e);
                             continue;
                         }
                         Err(_) => {
-                            println!("❌ Timeout waiting for message type");
+                            debug!("Timeout waiting for message type");
                             continue;
                         }
                     };
@@ -197,19 +195,19 @@ impl CardClient {
                             .await
                             {
                                 Ok(Ok(pending_msg)) => {
-                                    println!("✅ Received pending result: {:?}", pending_msg);
+                                    println!("Received pending result: {:?}", pending_msg);
                                     return Ok(Some((pump_addr, pending_msg)));
                                 }
                                 Ok(Err(e)) => {
-                                    println!("❌ Error reading pending result: {}", e);
+                                    debug!("Error reading pending result: {}", e);
                                 }
                                 Err(_) => {
-                                    println!("❌ Timeout reading pending result");
+                                    debug!("Timeout reading pending result");
                                 }
                             }
                         }
                         MsgType::NoPendingResult => {
-                            println!("📋 No pending result at pump {}", pump_addr);
+                            debug!("No pending result at pump {}", pump_addr);
                             // Read the payload to clear the stream, but ignore it
                             let _ = timeout(
                                 Duration::from_secs(1),
@@ -220,21 +218,18 @@ impl CardClient {
                             .await;
                         }
                         other => {
-                            println!("❌ Unexpected message type: {:?}", other);
+                            debug!("Unexpected message type: {:?}", other);
                         }
                     }
 
                     drop(reader);
                 }
                 Err(e) => {
-                    println!("❌ Failed to connect to pump {}: {}", pump_addr, e);
+                    debug!("Failed to connect to pump {}: {}", pump_addr, e);
                 }
             }
         }
-        println!(
-            "❌ Ningún pump tiene resultado pendiente para la tarjeta {}",
-            self.card_id
-        );
+        debug!("No pump has pending result for card {}", self.card_id);
         Ok(None)
     }
 }
