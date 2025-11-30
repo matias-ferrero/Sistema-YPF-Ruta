@@ -93,7 +93,7 @@ pub struct StoreRegionalAdminConnection {
 pub struct ConnectToRegionalAdmin;
 
 #[derive(Message, Debug, Clone)]
-#[rtype(result = "bool")] // Replace with the correct type if `CompanyPaymentProcessed` is defined elsewhere
+#[rtype(result = "()")]
 pub struct SendToRegionalAdmin {
     pub msg_type: MsgType,
     pub content: RegionalAdminMessage,
@@ -163,4 +163,18 @@ pub struct TryNextRegionalAdmin {
     pub failed_address: String,
     pub regional_admin_addrs: Vec<String>,
     pub current_index: usize,
+}
+
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "()")]
+pub struct PaymentProcessedResponse {
+    pub accepted: bool,
+    pub expense: Expense,
+}
+
+#[derive(Message, Debug, Clone)]
+#[rtype(result = "bool")]
+pub struct ExpenseWithOrigin {
+    pub expense: Expense,
+    pub originating_pump: String,
 }

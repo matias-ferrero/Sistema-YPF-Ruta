@@ -340,7 +340,23 @@ struct RegionalAdmin {
 ### Surtidor (Pump)
 
 **Finalidad:**
-Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabildiad. Puede simular caídas y recuperación.
+Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión persistente con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabilidad. Puede simular caídas y recuperación.
+
+**Flujo de Procesamiento de Pagos:**
+Cuando una tarjeta solicita carga de combustible:
+1. La tarjeta se conecta al surtidor disponible (cualquiera, no necesariamente el líder)
+2. El surtidor **mantiene la conexión TCP abierta** esperando el resultado del pago
+3. Si no es líder, envía `ExpenseWithOrigin` al líder (incluye su dirección para respuesta)
+4. El líder envía el expense al Regional Admin
+5. Company procesa el pago y devuelve `PaymentProcessed` vía Regional Admin
+6. El mensaje `PaymentProcessedResponse` llega al líder
+7. Si el líder procesó la solicitud original: responde directamente a la tarjeta
+8. Si fue otro pump: el líder reenvía el mensaje al pump que tiene la conexión activa con la tarjeta (usando `card_pump_mapping`)
+9. El pump con la conexión envía `FuelComplete` a la tarjeta con el resultado real (accepted/rejected)
+
+**Campos de Coordinación de Respuestas:**
+- `card_response_channels`: HashMap que mapea `card_id` a canales oneshot. Permite que el pump espere asíncronamente la confirmación de pago real antes de responder a la tarjeta
+- `card_pump_mapping`: HashMap que mapea `card_id` al `pump_address` que tiene la conexión TCP con la tarjeta. Usado por el líder para reenviar respuestas de pago al pump correcto
 
 **Estado Interno:**
 
@@ -361,8 +377,12 @@ struct Pump {
     election: Option<LeaderElection>,
     last_election: Option<Instant>,
     self_addr: Option<Addr<Pump>>,
-    regional_admin_addr: String,
+    regional_admin_addrs: Vec<String>,
+    current_regional_admin_index: usize,
     regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
+    pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
+    card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
+    card_pump_mapping: HashMap<u32, String>,
 }
 ```
 
@@ -370,21 +390,27 @@ struct Pump {
 
 -   `TcpFuelRequest { request: FuelRequestData, card_address: String }`: Procesa una solicitud de carga de combustible recibida vía TCP
 -   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto
+-   `ExpenseWithOrigin { expense: Expense, originating_pump: String }`: (Solo líder) Recibe expense desde otro pump, registra qué pump tiene la conexión con la tarjeta
+-   `PaymentProcessedResponse { accepted: bool, expense: Expense }`: Recibe confirmación de pago desde Regional Admin. Si tiene la conexión con la tarjeta, envía resultado; si es líder, reenvía al pump correcto
+-   `StoreCardResponseChannel { card_id: u32, sender: oneshot::Sender<bool> }`: Almacena canal para notificar resultado de pago a conexión TCP esperando
 -   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully
 -   `SetLeader { leader_port: u32 }`: Establece quién es el líder actual
 -   `Coordinator { sender_port: u32 }`: Recibe notificación de nuevo coordinador
 -   `GetLeaderInfo { requester_port: u32 }`: Devuelve el puerto del líder actual
--   `FindLeader { requester_port: u32 }`: Busca información del líder
 -   `UpdatePumps { addr_pumps: HashMap<u32, Addr<Pump>> }`: Actualiza la lista de surtidores disponibles
 -   `SetAddress { address: String }`: Configura la dirección del surtidor
 -   `Start`: Inicia el listener TCP para recibir conexiones de tarjetas
 -   `SetSelfAddr { addr: Addr<Pump> }`: Almacena su propia dirección
 -   `ExpenseConfirmed { pump_id: usize, state: bool }`: Confirma que un gasto fue procesado
 -   `StoreRegionalAdminConnection { connection: Addr<PumpRegionalAdminConnection> }`: Almacena conexión al administrador regional
--   `ConnectToRegionalAdmin`: Reintenta conexión al administrador regional
+-   `ConnectToRegionalAdmin`: Conecta o reintenta conexión al administrador regional
 -   `SendToRegionalAdmin { msg_type: MsgType, content: RegionalAdminMessage }`: Envía mensaje al administrador regional
+-   `TryNextRegionalAdmin { failed_address: String, ... }`: Intenta conectar al siguiente Regional Admin en la lista tras fallo
 -   `CrashRecovery`: Maneja recuperación después de una caída simulada
 -   `RandomCrashTrigger`: Dispara caídas aleatorias del sistema
+-   `GetPendingCardResult { card_id: u32 }`: Consulta si hay resultado pendiente para una tarjeta
+-   `RemovePendingCardResult { card_id: u32 }`: Elimina resultado pendiente tras entregarlo
+-   `StorePendingCardResult { card_id: u32, result: GasPumpYPFMessage, card_address: String }`: Almacena resultado cuando no se pudo enviar a la tarjeta
 
 ---
 
@@ -642,9 +668,11 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 | **Pump**              | **Pump**              | `UpdatePumps { addr_pumps: HashMap<...> }`                          | Actix                  | Actualiza la lista de surtidores disponibles                  |
 | **Pump**              | **Pump**              | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
 | **Pump (líder)**      | **RegionalAdmin**     | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
-| **RegionalAdmin**     | **CompanyHandler**    | `PumpExpense { pump_address, expense }`                             | TCP (via SendToClient) | Reenvía gasto a la empresa correspondiente                    |
-| **CompanyHandler**    | **RegionalAdmin**     | `PaymentProcessed { pump_address, expense }`                        | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
-| **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { gas_pump_address, expense }`             | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
+| **RegionalAdmin**     | **CompanyHandler**    | `PaymentProcessedAck { pump_address, expense }`                | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
+| **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { pump_address, expense }`                 | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
+| **CompanyHandler**    | **RegionalAdminHandler** | `StoreRegionalAdminHandler { regional_admin_id, handler }`  | Actix                  | Almacena handler del Regional Admin para envío de respuestas  |
+| **CompanyHandler**    | **RegionalAdminHandler** | `SendPaymentProcessed { pump_address, expense, accepted }`  | Actix                  | Solicita envío de PaymentProcessed al Regional Admin vía TCP  |
+| **RegionalAdminHandler** | **RegionalAdmin**  | `PaymentProcessed { pump_address, expense, accepted }`          | TCP                    | Envía confirmación de pago procesado                          |
 | **CompanyAdminActor** | **CompanyHandler**    | `AskTotalBalance`                                                   | TCP                    | Solicita saldo total de la empresa                            |
 | **CompanyAdminActor** | **CompanyHandler**    | `ChargeBalance { amount: u32 }`                                     | TCP                    | Carga saldo en la cuenta de la empresa                        |
 | **CompanyAdminActor** | **CompanyHandler**    | `CheckLimit { card_id: String }`                                    | TCP                    | Consulta límite de una tarjeta                                |
@@ -752,3 +780,97 @@ Esta sección detalla los cambios implementados respecto al diseño original pro
 -   Mayor resiliencia ante fallos de red
 -   Prevenir pérdida de datos de transacciones
 -   Mejor distribución de responsabilidades
+
+### 4. **Sistema de Garantía de Entrega con Persistencia y Buffering**
+
+**Diseño Original:**
+
+-   No se especificaba un mecanismo formal de garantía de entrega
+-   Sin persistencia de mensajes en tránsito
+
+**Implementación Actual:**
+
+El sistema implementa una arquitectura de tres capas para garantizar la entrega de mensajes `PaymentProcessed` desde Company hacia Pumps, incluso ante fallos de red o caídas de componentes:
+
+#### **Capa 1: Company (Persistencia Durable)**
+
+-   **Persistencia en JSON** del estado completo de la empresa en disco (`data/<company_id>.json`)
+-   **HashMap de confirmaciones pendientes** (`pending_confirmations`) persiste junto con balance y tarjetas
+-   Cada confirmación pendiente incluye: `pump_address`, `expense`, `accepted`, `timestamp`, `retry_count`
+-   **Carga automática** del estado al iniciar (incluyendo confirmaciones pendientes)
+-   **Reintento periódico** cada 5 segundos de confirmaciones pendientes (máx. 10 reintentos)
+-   **Persistencia inmediata** tras cada cambio de estado (nueva confirmación o incremento de retry_count)
+
+**Estructura de PendingConfirmation:**
+```rust
+struct PendingConfirmation {
+    pump_address: String,
+    expense: Expense,
+    accepted: bool,
+    timestamp: u64,      // Unix timestamp en segundos
+    retry_count: u32,    // Contador de reintentos
+    regional_admin_id: String,  // ID del Regional Admin que envió el expense
+}
+```
+
+**Clave única de confirmación:**
+```
+"{pump_address}:{company_id}:{card_id}:{total}:{date}"
+```
+
+**Flujo de persistencia:**
+1. Company procesa expense (`ProcessPumpExpense`)
+2. **Antes** de enviar: Crea `PendingConfirmation` con `retry_count=0`
+3. Agrega al HashMap `pending_confirmations` con clave única
+4. **Persiste estado completo** a JSON en disco
+5. Envía mensaje `PaymentProcessed` al RegionalAdmin vía `RegionalAdminHandler`
+6. Al recibir `PaymentProcessedAck` del RegionalAdmin: Remueve de `pending_confirmations` y persiste
+7. Cada 5 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
+
+#### **Capa 2: RegionalAdmin (Buffer en Memoria)**
+
+-   **Stateless por diseño:** No persiste datos en disco
+-   **Buffer temporal** para mensajes cuando la conexión al Pump está caída
+-   **Estructura:** `HashMap<String, Vec<PendingMessage>>` indexado por `pump_address`
+
+**PendingMessage:**
+```rust
+struct PendingMessage {
+    msg_type: MsgType,
+    message: PendingMessageType, // Enum con PaymentProcessed, etc.
+    timestamp: u64,
+}
+```
+
+**Lógica de buffering:**
+-   Se buffera mensaje si:
+    1. **Connection actor no establecido:** `pump_connections.get(pump_address).is_none()` al recibir `CompanyPaymentProcessed`
+    2. **Falla envío TCP:** `TCPProtocol::send_with_writer()` retorna error, el `ConnectionActor` envía `SendToPumpFailed` que buffera y remueve conexión rota
+-   **Almacenamiento de conexión:** Al recibir `PumpExpense` con `connection_actor`, lo almacena en `pump_connections` si no existe
+-   **Reintento periódico:** Cada 5 segundos (vía `run_interval`) verifica pumps reconectados y reenvía mensajes bufferados
+-   **Reenvío en reconexión:** Al almacenar nueva conexión para un pump, entrega inmediatamente todos los mensajes pendientes para ese pump
+-   **ACK a Company:** Solo envía `PaymentProcessedAck` tras confirmación exitosa (`SendToPumpSuccess`)
+-   **Sin re-buffering:** Si un mensaje ya está bufferado, no se vuelve a bufferar en reintentos
+
+**Notificaciones de falla/éxito:**
+-   `SendToPumpFailed { pump_address, msg_type, expense, accepted }`: Notifica al RegionalAdmin cuando:
+    - El writer TCP no está disponible (`writer.is_none()`)
+    - El envío TCP falla (`TCPProtocol::send_with_writer` retorna error)
+    - Buffera el mensaje y remueve la conexión rota de `pump_connections`
+-   `SendToPumpSuccess { pump_address, expense }`: Notifica al RegionalAdmin tras envío TCP exitoso
+    - RegionalAdmin envía `PaymentProcessedAck` a Company solo tras recibir este mensaje
+
+#### **Capa 3: Pump (Procesamiento de Confirmaciones)**
+
+-   **Buffer local de expenses** (`buffered_expenses_pump`) antes de enviar al líder
+-   **Mailbox de expenses en el líder** (`mailbox_expenses_lider`) recibe expenses de todos los pumps
+-   **Recepción de PaymentProcessed:** El pump recibe confirmación del RegionalAdmin vía TCP
+-   **Procesamiento simple:** No implementa deduplicación explícita actualmente
+-   **Respuesta al RegionalAdmin:** Confirma recepción de `PaymentProcessed`
+
+**Limitaciones conocidas:**
+
+-   **No hay deduplicación en Pump:** Mensajes reenviados múltiples veces podrían procesarse duplicadamente
+-   **Max 10 reintentos:** Confirmaciones que superan este límite se registran en logs pero no se eliminan del estado persistido
+-   **Intervalo de reintento fijo:** Company reintenta cada 5 segundos (configurable vía constante `RETRY_INTERVAL_SECS`)
+

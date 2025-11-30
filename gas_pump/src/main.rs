@@ -1,8 +1,7 @@
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{
-    ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PROVINCES, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
-    get_province_name, get_regional_admin_address,
+    ADDRESS_PUMP_BASE, PROVINCES, PUMP_BASE_PORT, get_province_name, get_regional_admin_address,
 };
 use common::message::Start;
 use log::{debug, error, info};

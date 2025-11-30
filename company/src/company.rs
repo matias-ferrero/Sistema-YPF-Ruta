@@ -3,6 +3,7 @@ use actix::{
 };
 use common::{company_debug, company_error, company_info};
 use std::collections::HashMap;
+use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::net::TcpStream;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task;
@@ -15,7 +16,23 @@ use common::tcp_protocol::TCPProtocol;
 #[derive(Message)]
 #[rtype(result = "bool")]
 pub struct ProcessPumpExpense {
+    pub pump_address: String,
     pub expense: Expense,
+    pub regional_admin_id: String,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct PaymentProcessedAck {
+    pub pump_address: String,
+    pub expense: Expense,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct StoreRegionalAdminHandler {
+    pub regional_admin_id: String,
+    pub handler: Addr<crate::regional::RegionalAdminHandler>,
 }
 
 #[allow(dead_code)]
@@ -27,6 +44,8 @@ pub struct CompanyHandler {
     persistence: Addr<PersistenceActor>,
     balance: u32,
     cards: HashMap<u32, Card>,
+    pending_confirmations: HashMap<String, PendingConfirmation>,
+    regional_admin_handlers: HashMap<String, Addr<crate::regional::RegionalAdminHandler>>,
 }
 
 impl CompanyHandler {
@@ -41,12 +60,14 @@ impl CompanyHandler {
         let path = format!("data/{}.json", company_id);
         let mut balance = 0;
         let mut cards: HashMap<u32, Card> = HashMap::new();
+        let mut pending_confirmations: HashMap<String, PendingConfirmation> = HashMap::new();
         #[allow(clippy::collapsible_if)]
         if let Ok(data) = std::fs::read_to_string(&path) {
             if let Ok(state) = serde_json::from_str::<CompanyStateData>(&data) {
                 company_info!("[CompanyHandler {}] State persisted by JSON.", company_id);
                 balance = state.balance;
                 cards = state.cards;
+                pending_confirmations = state.pending_confirmations;
             }
         }
 
@@ -66,11 +87,128 @@ impl CompanyHandler {
             persistence,
             balance,
             cards,
+            pending_confirmations,
+            regional_admin_handlers: HashMap::new(),
+        }
+    }
+
+    /// Generate a deterministic key for confirmation tracking
+    /// Key format: "{pump_address}:{company_id}:{card_id}:{total}:{date}"
+    fn make_confirmation_key(pump_address: &str, expense: &Expense) -> String {
+        format!(
+            "{}:{}:{}:{}:{}",
+            pump_address, expense.company_id, expense.card_id, expense.total, expense.date
+        )
+    }
+
+    fn current_timestamp() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    fn send_payment_processed_to_regional_admin(
+        &mut self,
+        _ctx: &mut Context<Self>,
+        regional_id: &str,
+        pump_address: &str,
+        expense: &Expense,
+        accepted: bool,
+    ) {
+        if let Some(regional_handler) = self.regional_admin_handlers.get(regional_id) {
+            company_debug!(
+                "[CompanyHandler {}] Sending PaymentProcessed via RegionalAdminHandler {}: pump={}, accepted={}, total={}",
+                self.company_id,
+                regional_id,
+                pump_address,
+                accepted,
+                expense.total
+            );
+
+            regional_handler.do_send(crate::regional::SendPaymentProcessed {
+                pump_address: pump_address.to_string(),
+                expense: expense.clone(),
+                accepted,
+            });
+        } else {
+            company_error!(
+                "[CompanyHandler {}] Cannot send PaymentProcessed: RegionalAdminHandler {} not found",
+                self.company_id,
+                regional_id
+            );
+        }
+    }
+
+    fn retry_pending_confirmations(&mut self, ctx: &mut Context<Self>) {
+        const MIN_RETRY_AGE_SECS: u64 = 5;
+        const MAX_RETRIES: u32 = 10;
+
+        let current_time = Self::current_timestamp();
+        let mut to_retry = Vec::new();
+        let mut to_log_exceeded = Vec::new();
+
+        for (key, confirmation) in self.pending_confirmations.iter() {
+            let age_secs = current_time.saturating_sub(confirmation.timestamp);
+
+            if age_secs >= MIN_RETRY_AGE_SECS {
+                if confirmation.retry_count < MAX_RETRIES {
+                    to_retry.push((key.clone(), confirmation.clone()));
+                } else {
+                    to_log_exceeded.push((key.clone(), confirmation.clone()));
+                }
+            }
+        }
+
+        for (key, confirmation) in to_log_exceeded {
+            company_error!(
+                "[CompanyHandler {}] Pending confirmation exceeded max retries ({}): key={}, pump={}, expense_total={}",
+                self.company_id,
+                MAX_RETRIES,
+                key,
+                confirmation.pump_address,
+                confirmation.expense.total
+            );
+        }
+
+        let retry_count = to_retry.len();
+
+        for (key, confirmation) in to_retry {
+            if let Some(pending) = self.pending_confirmations.get_mut(&key) {
+                pending.retry_count += 1;
+                pending.timestamp = current_time;
+
+                company_info!(
+                    "[CompanyHandler {}] Retrying pending confirmation (attempt {}/{}): pump={}, expense_total={}",
+                    self.company_id,
+                    pending.retry_count,
+                    MAX_RETRIES,
+                    confirmation.pump_address,
+                    confirmation.expense.total
+                );
+
+                // Send PaymentProcessed to Regional Admin
+                self.send_payment_processed_to_regional_admin(
+                    ctx,
+                    &confirmation.regional_admin_id,
+                    &confirmation.pump_address,
+                    &confirmation.expense,
+                    confirmation.accepted,
+                );
+            }
+        }
+
+        if retry_count > 0 {
+            self.persist_state();
         }
     }
 
     fn persist_state(&self) {
-        let state = CompanyStateData::from_handler(self.balance, self.cards.clone());
+        let state = CompanyStateData::from_handler(
+            self.balance,
+            self.cards.clone(),
+            self.pending_confirmations.clone(),
+        );
         let serialized = serde_json::to_string_pretty(&state).unwrap();
 
         self.persistence.do_send(PersistCompanyState {
@@ -304,6 +442,9 @@ impl Actor for CompanyHandler {
     fn started(&mut self, ctx: &mut Self::Context) {
         company_info!("[CompanyHandler {}] Actor started.", self.company_id);
         self.spawn_read_loop(ctx);
+        ctx.run_interval(std::time::Duration::from_secs(5), |act, ctx| {
+            act.retry_pending_confirmations(ctx);
+        });
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
@@ -439,12 +580,15 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
 
     fn handle(&mut self, msg: ProcessPumpExpense, _ctx: &mut Self::Context) -> Self::Result {
         company_debug!(
-            "[CompanyHandler {}] → Processing Expense received...",
-            self.company_id
+            "[CompanyHandler {}] → Processing Expense received from pump {} via RegionalAdmin {}...",
+            self.company_id,
+            msg.pump_address,
+            msg.regional_admin_id
         );
 
-        let ok = self.process_transaction(msg.expense).is_ok();
-        if ok {
+        let accepted = self.process_transaction(msg.expense.clone()).is_ok();
+
+        if accepted {
             company_info!(
                 "[CompanyHandler {}] Transaction final result: SUCCESS",
                 self.company_id
@@ -456,7 +600,85 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
             );
         }
 
-        ok
+        // Add to pending confirmations (WAL-style persistence)
+        let key = Self::make_confirmation_key(&msg.pump_address, &msg.expense);
+        let pending_confirmation = PendingConfirmation {
+            pump_address: msg.pump_address.clone(),
+            expense: msg.expense.clone(),
+            accepted,
+            timestamp: Self::current_timestamp(),
+            retry_count: 0,
+            regional_admin_id: msg.regional_admin_id.clone(),
+        };
+
+        company_debug!(
+            "[CompanyHandler {}] Adding pending confirmation: key={}, accepted={}",
+            self.company_id,
+            key,
+            accepted
+        );
+
+        self.pending_confirmations.insert(key, pending_confirmation);
+        self.persist_state();
+
+        // Send PaymentProcessed to Regional Admin
+        self.send_payment_processed_to_regional_admin(
+            _ctx,
+            &msg.regional_admin_id,
+            &msg.pump_address,
+            &msg.expense,
+            accepted,
+        );
+
+        company_debug!(
+            "[CompanyHandler {}] Pending confirmation persisted and PaymentProcessed sent, awaiting ACK from Regional Admin",
+            self.company_id
+        );
+
+        accepted
+    }
+}
+
+impl Handler<PaymentProcessedAck> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: PaymentProcessedAck, _ctx: &mut Self::Context) -> Self::Result {
+        let key = Self::make_confirmation_key(&msg.pump_address, &msg.expense);
+
+        if let Some(confirmation) = self.pending_confirmations.remove(&key) {
+            company_info!(
+                "[CompanyHandler {}] ✅ Received ACK for pending confirmation: key={}, pump={}, expense_total={}, retry_count={}",
+                self.company_id,
+                key,
+                msg.pump_address,
+                msg.expense.total,
+                confirmation.retry_count
+            );
+
+            // Persist the removal
+            self.persist_state();
+        } else {
+            company_debug!(
+                "[CompanyHandler {}] Received ACK for unknown/already-processed confirmation: key={}, pump={}",
+                self.company_id,
+                key,
+                msg.pump_address
+            );
+        }
+    }
+}
+
+impl Handler<StoreRegionalAdminHandler> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: StoreRegionalAdminHandler, _ctx: &mut Self::Context) -> Self::Result {
+        company_info!(
+            "[CompanyHandler {}] 🔗 Storing RegionalAdminHandler for regional_admin_id={}",
+            self.company_id,
+            msg.regional_admin_id
+        );
+        self.regional_admin_handlers
+            .insert(msg.regional_admin_id, msg.handler);
     }
 }
 
