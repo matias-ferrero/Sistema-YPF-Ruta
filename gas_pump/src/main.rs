@@ -2,6 +2,7 @@ use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{
     ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
+    get_province_name, get_regional_admin_address,
 };
 use common::message::Start;
 use log::{debug, error, info};
@@ -14,16 +15,23 @@ pub mod pump;
 struct LogConfig {
     amount: u32,
     regional_admin_only: bool,
+    province_id: Option<u32>,
 }
 
 fn parse_args() -> LogConfig {
     let args: Vec<String> = env::args().collect();
 
-    if args.len() < 2 || args.len() > 3 {
+    if args.len() < 2 || args.len() > 4 {
         error!(
-            "Wrong program call. Usage is: {} <amount> [--regional-admin-only]",
+            "Usage: {} <amount> [--regional-admin-only] [--province <province_id>]",
             args[0]
         );
+        error!("Available provinces (0-15):");
+        for i in 0..16 {
+            if let Some(name) = get_province_name(i) {
+                error!("  {}: {}", i, name);
+            }
+        }
         process::exit(1);
     }
 
@@ -35,11 +43,47 @@ fn parse_args() -> LogConfig {
         }
     };
 
-    let regional_admin_only = args.len() == 3 && args[2] == "--regional-admin-only";
+    let mut regional_admin_only = false;
+    let mut province_id = None;
+    let mut i = 2;
+
+    while i < args.len() {
+        match args[i].as_str() {
+            "--regional-admin-only" => {
+                regional_admin_only = true;
+                i += 1;
+            }
+            "--province" => {
+                if i + 1 >= args.len() {
+                    error!("Error: --province requires a province ID");
+                    process::exit(1);
+                }
+                match args[i + 1].parse::<u32>() {
+                    Ok(pid) => {
+                        if pid > 15 {
+                            error!("Error: Province ID must be between 0-15");
+                            process::exit(1);
+                        }
+                        province_id = Some(pid);
+                        i += 2;
+                    }
+                    Err(_) => {
+                        error!("Error: Province ID must be a valid number (0-15)");
+                        process::exit(1);
+                    }
+                }
+            }
+            _ => {
+                error!("Error: Unknown argument '{}'", args[i]);
+                process::exit(1);
+            }
+        }
+    }
 
     LogConfig {
         amount,
         regional_admin_only,
+        province_id,
     }
 }
 
@@ -80,10 +124,23 @@ fn init_logger(regional_admin_only: bool) {
 
 #[actix_rt::main]
 async fn main() {
-    // Parse arguments
     let config = parse_args();
     init_logger(config.regional_admin_only);
-    info!("Starting pumps with {} pumps", config.amount);
+
+    let provincial_info = if let Some(province_id) = config.province_id {
+        let province_name = get_province_name(province_id).unwrap_or("Unknown");
+        info!(
+            "Starting pumps with {} pumps for province {} ({})",
+            config.amount, province_name, province_id
+        );
+        Some((province_id, province_name))
+    } else {
+        info!(
+            "Starting pumps with {} pumps (default regional admin)",
+            config.amount
+        );
+        None
+    };
 
     let mut addr_pumps: HashMap<u32, actix::Addr<Pump>> = HashMap::new();
     let leader_assigned = false;
@@ -92,10 +149,37 @@ async fn main() {
 
     let leader_handle: Option<actix::Addr<Pump>> = None;
 
+    // Determine regional admin address based on province
+    let regional_admin_addr = if let Some((province_id, _)) = provincial_info {
+        match get_regional_admin_address(province_id) {
+            Some(addr) => addr.to_string(),
+            None => {
+                error!(
+                    "Failed to get regional admin address for province {}",
+                    province_id
+                );
+                format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT)
+            }
+        }
+    } else {
+        format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT)
+    };
+
+    if let Some((province_id, province_name)) = provincial_info {
+        info!(
+            "Pumps will connect to Regional Admin for {} at {}",
+            province_name, regional_admin_addr
+        );
+    } else {
+        info!(
+            "Pumps will connect to default Regional Admin at {}",
+            regional_admin_addr
+        );
+    }
+
     for i in 0..config.amount {
         let port = PUMP_BASE_PORT + i;
         let bind_addr = format!("{}{}", ADDRESS_PUMP_BASE, port);
-        let regional_admin_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT);
 
         pump_ports.insert(port, true);
 
@@ -103,7 +187,7 @@ async fn main() {
             leader_assigned,
             leader_handle.clone(),
             bind_addr,
-            regional_admin_addr,
+            regional_admin_addr.clone(),
         )
         .await;
         debug!("Sending Start message to pump...");

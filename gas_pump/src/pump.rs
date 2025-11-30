@@ -770,9 +770,17 @@ impl Pump {
         };
         let my_address = self.address.clone();
 
+        // Try to determine which province this regional admin represents
+        let province_info = common::constants::PROVINCES
+            .iter()
+            .find(|p| p.address == regional_addr)
+            .map(|p| format!("{} (ID: {})", p.name, p.id))
+            .unwrap_or_else(|| "Unknown Province".to_string());
+
         regional_admin_info!(
-            "Pump {} connecting to Regional Admin at {}",
+            "Pump {} connecting to Regional Admin for {} at {}",
             my_address,
+            province_info,
             regional_addr
         );
 
@@ -780,8 +788,9 @@ impl Pump {
             match tokio::net::TcpStream::connect(&regional_addr).await {
                 Ok(stream) => {
                     regional_admin_info!(
-                        "Pump {} successfully connected to Regional Admin at {}",
+                        "Pump {} successfully connected to Regional Admin for {} at {}",
                         my_address,
+                        province_info,
                         regional_addr
                     );
 
@@ -798,7 +807,8 @@ impl Pump {
                 }
                 Err(e) => {
                     regional_admin_error!(
-                        "Failed to connect to Regional Admin at {}: {}",
+                        "Failed to connect to Regional Admin for {} at {}: {}",
+                        province_info,
                         regional_addr,
                         e
                     );

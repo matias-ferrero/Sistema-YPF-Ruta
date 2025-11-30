@@ -1,5 +1,5 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, get_province_name};
 use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_info};
 use log::{debug, error};
@@ -28,11 +28,17 @@ pub struct RegionalAdmin {
 }
 
 impl RegionalAdmin {
-    pub fn new(id: u32, address: String) -> Self {
-        election_info!("Creating RegionalAdmin {} on {}", id, address);
+    pub fn new(province_id: u32, address: String) -> Self {
+        let province_name = get_province_name(province_id).unwrap_or("Unknown");
+        election_info!(
+            "Creating RegionalAdmin for {} (ID: {}) on {}",
+            province_name,
+            province_id,
+            address
+        );
         Self {
             address,
-            id,
+            id: province_id,
             pump_connections: HashMap::new(),
             company_connections: HashMap::new(),
         }
@@ -41,11 +47,13 @@ impl RegionalAdmin {
     pub fn start_pump_listener(&self, ctx: &mut Context<Self>) {
         let listen_address = self.address.clone();
         let admin_addr = ctx.address();
-        let regional_id = self.id;
+        let province_id = self.id;
+        let province_name = get_province_name(province_id).unwrap_or("Unknown");
 
         election_info!(
-            "RegionalAdmin {} starting pump listener on {}",
-            regional_id,
+            "RegionalAdmin for {} (ID: {}) starting pump listener on {}",
+            province_name,
+            province_id,
             listen_address
         );
 
@@ -53,8 +61,9 @@ impl RegionalAdmin {
             let listener = match TcpListener::bind(&listen_address).await {
                 Ok(l) => {
                     leader_info!(
-                        "RegionalAdmin {} listening for gas pumps on: {}",
-                        regional_id,
+                        "RegionalAdmin for {} (ID: {}) listening for gas pumps on: {}",
+                        province_name,
+                        province_id,
                         listen_address
                     );
                     l
@@ -69,8 +78,9 @@ impl RegionalAdmin {
                 match listener.accept().await {
                     Ok((stream, peer_address)) => {
                         fuel_info!(
-                            "RegionalAdmin {} accepted gas pump connection from: {}",
-                            regional_id,
+                            "RegionalAdmin for {} (ID: {}) accepted gas pump connection from: {}",
+                            province_name,
+                            province_id,
                             peer_address
                         );
                         let (reader, writer) = stream.into_split();
@@ -88,8 +98,9 @@ impl RegionalAdmin {
                     }
                     Err(e) => {
                         crash_info!(
-                            "RegionalAdmin {} failed to accept connection: {}",
-                            regional_id,
+                            "RegionalAdmin for {} (ID: {}) failed to accept connection: {}",
+                            province_name,
+                            province_id,
                             e
                         );
                         continue;
@@ -101,13 +112,15 @@ impl RegionalAdmin {
 
     pub fn connect_to_company_leader(&self, ctx: &mut Context<Self>) {
         let admin_addr = ctx.address();
-        let regional_id = self.id;
+        let province_id = self.id;
+        let province_name = get_province_name(province_id).unwrap_or("Unknown");
         let company_id = 0; // For now, connect to company 0 (main company leader)
         let company_addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
 
         election_info!(
-            "RegionalAdmin {} connecting to Company Leader at {}",
-            regional_id,
+            "RegionalAdmin for {} (ID: {}) connecting to Company Leader at {}",
+            province_name,
+            province_id,
             company_addr
         );
 
@@ -115,34 +128,38 @@ impl RegionalAdmin {
             match TcpStream::connect(&company_addr).await {
                 Ok(mut stream) => {
                     leader_info!(
-                        "RegionalAdmin {} connected to Company Leader at {}",
-                        regional_id,
+                        "RegionalAdmin for {} (ID: {}) connected to Company Leader at {}",
+                        province_name,
+                        province_id,
                         company_addr
                     );
 
                     // HANDSHAKE
                     use tokio::io::AsyncWriteExt;
-                    let handshake = format!("REGIONAL {}\n", regional_id);
+                    let handshake = format!("REGIONAL {}\n", province_id);
                     if let Err(e) = stream.write_all(handshake.as_bytes()).await {
                         crash_info!(
-                            "RegionalAdmin {} failed to send handshake to Company Leader: {}",
-                            regional_id,
+                            "RegionalAdmin for {} (ID: {}) failed to send handshake to Company Leader: {}",
+                            province_name,
+                            province_id,
                             e
                         );
                         return;
                     }
                     if let Err(e) = stream.flush().await {
                         crash_info!(
-                            "RegionalAdmin {} failed to flush handshake to Company Leader: {}",
-                            regional_id,
+                            "RegionalAdmin for {} (ID: {}) failed to flush handshake to Company Leader: {}",
+                            province_name,
+                            province_id,
                             e
                         );
                         return;
                     }
 
                     election_debug!(
-                        "RegionalAdmin {} sent handshake to Company Leader",
-                        regional_id
+                        "RegionalAdmin for {} (ID: {}) sent handshake to Company Leader",
+                        province_name,
+                        province_id
                     );
 
                     let peer_address = match stream.peer_addr() {
@@ -165,8 +182,9 @@ impl RegionalAdmin {
                 }
                 Err(e) => {
                     crash_info!(
-                        "RegionalAdmin {} failed to connect to Company Leader at {}: {}",
-                        regional_id,
+                        "RegionalAdmin for {} (ID: {}) failed to connect to Company Leader at {}: {}",
+                        province_name,
+                        province_id,
                         company_addr,
                         e
                     );
@@ -180,13 +198,23 @@ impl Actor for RegionalAdmin {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        leader_info!("🚀 RegionalAdmin {} actor started", self.id);
+        let province_name = get_province_name(self.id).unwrap_or("Unknown");
+        leader_info!(
+            "RegionalAdmin for {} (ID: {}) actor started",
+            province_name,
+            self.id
+        );
         self.connect_to_company_leader(ctx);
         self.start_pump_listener(ctx);
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        crash_info!("💀 RegionalAdmin {} actor stopped", self.id);
+        let province_name = get_province_name(self.id).unwrap_or("Unknown");
+        crash_info!(
+            "RegionalAdmin for {} (ID: {}) actor stopped",
+            province_name,
+            self.id
+        );
     }
 }
 

@@ -45,12 +45,16 @@ Inicia una estación con N surtidores (uno será líder):
 cargo run --package gas_pump -- <cantidad_surtidores>
 ```
 
+```bash
+cargo run --package gas_pump -- <cantidad_surtidores> -- <id_province>
+```
+
 U can run this with flag `--regional-admin-only`
 
-Ejemplo para 5 surtidores:
+Ejemplo para 5 surtidores y connect to Buenos Aires regional admin::
 
 ```bash
-cargo run --package gas_pump -- 5
+cargo run --package gas_pump -- 5 --province 0
 ```
 
 ### 2. **Administrador Regional (Regional Admin)**

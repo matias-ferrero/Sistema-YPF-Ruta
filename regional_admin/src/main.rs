@@ -5,7 +5,7 @@ pub mod message;
 pub mod regional_admin;
 use actix::Actor;
 
-use common::constants::{ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT};
+use common::constants::{get_province_name, get_regional_admin_address, is_valid_province_id};
 use common::{crash_info, election_info, leader_info};
 
 use crate::regional_admin::RegionalAdmin;
@@ -17,38 +17,67 @@ async fn main() {
     let args: Vec<String> = env::args().collect();
 
     if args.len() != 2 {
-        crash_info!("❌ Uso: regional_admin <regional_id>");
+        crash_info!("Usage: regional_admin <province_id>");
+        crash_info!("Available provinces (0-15):");
+        for i in 0..16 {
+            if let Some(name) = get_province_name(i) {
+                crash_info!("  {}: {}", i, name);
+            }
+        }
         return;
     }
 
-    let regional_id: u32 = match args[1].parse() {
+    let province_id: u32 = match args[1].parse() {
         Ok(id) => id,
         Err(_) => {
-            crash_info!("❌ Error: Regional ID must be a valid number");
+            crash_info!("Error: Province ID must be a valid number (0-15)");
             return;
         }
     };
 
-    let port = REGIONAL_ADMIN_PORT;
-    let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
+    if !is_valid_province_id(province_id) {
+        crash_info!(
+            "Error: Invalid province ID {}. Must be between 0-15",
+            province_id
+        );
+        crash_info!("Available provinces:");
+        for i in 0..16 {
+            if let Some(name) = get_province_name(i) {
+                crash_info!("  {}: {}", i, name);
+            }
+        }
+        return;
+    }
+
+    let listen_addr = match get_regional_admin_address(province_id) {
+        Some(addr) => addr.to_string(),
+        None => {
+            crash_info!(
+                "Error: Could not get address for province ID {}",
+                province_id
+            );
+            return;
+        }
+    };
+
+    let province_name = get_province_name(province_id).unwrap_or("Unknown");
 
     election_info!(
-        "🚀 Iniciando RegionalAdmin {} en {}",
-        regional_id,
+        "Starting RegionalAdmin for {} (ID: {}) on {}",
+        province_name,
+        province_id,
         listen_addr
     );
 
-    // 1. Instanciar el actor con la dirección que necesita
-    let reg_admin = RegionalAdmin::new(regional_id, listen_addr.clone());
-
-    // 2. Iniciar el actor. Esto llama a `started()` internamente,
-    // que iniciará el listener de pumps y la conexión a Company Leader.
+    let reg_admin = RegionalAdmin::new(province_id, listen_addr.clone());
     let _ = reg_admin.start();
 
     leader_info!(
-        "🎯 RegionalAdmin {} system running. Press Ctrl+C to stop.",
-        regional_id
+        "RegionalAdmin for {} system running on {}. Press Ctrl+C to stop.",
+        province_name,
+        listen_addr
     );
+
     tokio::signal::ctrl_c().await.unwrap();
-    crash_info!("🛑 Shutting down RegionalAdmin {} system.", regional_id);
+    crash_info!("Shutting down RegionalAdmin for {} system.", province_name);
 }
