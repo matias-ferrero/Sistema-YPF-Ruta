@@ -35,6 +35,7 @@ use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio_util::sync::CancellationToken;
 
 #[allow(dead_code)]
 pub struct Pump {
@@ -912,7 +913,12 @@ impl Pump {
 
                     let (reader, writer) = stream.into_split();
                     let conn_actor = PumpRegionalAdminConnection::create(|_ctx| {
-                        PumpRegionalAdminConnection::new(reader, writer, pump_addr_for_connection)
+                        let mut conn =
+                            PumpRegionalAdminConnection::new(writer, pump_addr_for_connection);
+                        let cancel_token = CancellationToken::new();
+                        conn.reader_task_cancel_token = Some(cancel_token.clone());
+                        conn.spawn_reader_task(reader, cancel_token);
+                        conn
                     });
 
                     pump_addr.do_send(StoreRegionalAdminConnection {
@@ -1973,61 +1979,84 @@ impl Handler<SendToRegionalAdmin> for Pump {
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
     pump_addr: Addr<Pump>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 
 impl PumpRegionalAdminConnection {
-    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf, pump_addr: Addr<Pump>) -> Self {
-        // Spawn a persistent reader task to handle incoming messages
-        let pump_addr_clone = pump_addr.clone();
-        actix::spawn(async move {
-            let mut reader = reader;
+    pub fn new(writer: OwnedWriteHalf, pump_addr: Addr<Pump>) -> Self {
+        Self {
+            writer: Some(writer),
+            pump_addr,
+            reader_task_cancel_token: None,
+        }
+    }
+
+    fn spawn_reader_task(&mut self, mut reader: OwnedReadHalf, cancel_token: CancellationToken) {
+        let pump_addr_clone = self.pump_addr.clone();
+        tokio::spawn(async move {
             loop {
-                match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
-                    Ok(MsgType::PaymentProcessed) => {
-                        match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(&mut reader).await {
-                            Ok(common::message::CompanyMessage::PaymentProcessed { accepted, expense, .. }) => {
-                                regional_admin_info!(
-                                    "✅ Pump received PaymentProcessed from Regional Admin: accepted={}, total=${}",
-                                    accepted,
-                                    expense.total
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        regional_admin_info!("🔌 Regional Admin reader task cancelled gracefully");
+                        break;
+                    }
+
+                    msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                        match msg_type_result {
+                            Ok(MsgType::PaymentProcessed) => {
+                                match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(&mut reader).await {
+                                    Ok(common::message::CompanyMessage::PaymentProcessed { accepted, expense, .. }) => {
+                                        regional_admin_info!(
+                                            "✅ Pump received PaymentProcessed from Regional Admin: accepted={}, total=${}",
+                                            accepted,
+                                            expense.total
+                                        );
+                                        pump_addr_clone.do_send(PaymentProcessedResponse { accepted, expense });
+                                    }
+                                    Err(e) => {
+                                        regional_admin_error!(
+                                            "❌ Failed to parse PaymentProcessed message: {}",
+                                            e
+                                        );
+                                        pump_addr_clone.do_send(TriggerRegionalAdminFailover);
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(other_type) => {
+                                regional_admin_error!(
+                                    "❌ Unexpected message type from Regional Admin: {:?}",
+                                    other_type
                                 );
-                                pump_addr_clone.do_send(PaymentProcessedResponse { accepted, expense });
                             }
                             Err(e) => {
-                                regional_admin_error!(
-                                    "❌ Failed to parse PaymentProcessed message: {}",
-                                    e
-                                );
+                                regional_admin_error!("❌ Connection to Regional Admin closed: {}", e);
                                 pump_addr_clone.do_send(TriggerRegionalAdminFailover);
                                 break;
                             }
                         }
                     }
-                    Ok(other_type) => {
-                        regional_admin_error!(
-                            "❌ Unexpected message type from Regional Admin: {:?}",
-                            other_type
-                        );
-                    }
-                    Err(e) => {
-                        regional_admin_error!("❌ Connection to Regional Admin closed: {}", e);
-                        pump_addr_clone.do_send(TriggerRegionalAdminFailover);
-                        break;
-                    }
                 }
             }
             regional_admin_info!("🔌 Regional Admin reader task terminated");
         });
-
-        Self {
-            writer: Some(writer),
-            pump_addr,
-        }
     }
 }
 
 impl Actor for PumpRegionalAdminConnection {
     type Context = Context<Self>;
+
+    fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
+        if let Some(token) = &self.reader_task_cancel_token {
+            token.cancel();
+            regional_admin_info!("Cancelling PumpRegionalAdminConnection reader task...");
+        }
+        actix::Running::Stop
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        regional_admin_info!("PumpRegionalAdminConnection actor stopped");
+    }
 }
 
 impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnection {
