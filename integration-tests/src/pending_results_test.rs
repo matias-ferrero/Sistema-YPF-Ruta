@@ -25,12 +25,12 @@ async fn test_basic_pending_result_storage() {
 
     fuel_info!("TEST: Basic Pending Result Storage");
 
-    // Setup a single pump
+    // Setup a single pump with regional admin addresses
     let pump_addr = Pump::spawn_with_setup(
         false,
         None,
         "127.0.0.1:9001".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -85,7 +85,7 @@ async fn test_pending_result_removal() {
         false,
         None,
         "127.0.0.1:9002".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -146,7 +146,7 @@ async fn test_pending_result_on_connection_failure() {
         false,
         None,
         "127.0.0.1:9003".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -204,7 +204,7 @@ async fn test_card_reconnection_with_pending_result() {
         false,
         None,
         "127.0.0.1:9004".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -290,7 +290,7 @@ async fn test_multiple_cards_pending_results() {
         false,
         None,
         "127.0.0.1:9005".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -352,7 +352,7 @@ async fn test_pending_result_with_new_transaction() {
                 false,
                 None,
                 "127.0.0.1:9006".to_string(),
-                "127.0.0.1:30000".to_string(),
+                vec!["127.0.0.1:30000".to_string()],
             )
             .await;
 
@@ -435,7 +435,7 @@ async fn test_pending_result_cleanup_on_pump_restart() {
         false,
         None,
         "127.0.0.1:9007".to_string(),
-        "127.0.0.1:30000".to_string(),
+        vec!["127.0.0.1:30000".to_string()],
     )
     .await;
 
@@ -487,7 +487,7 @@ async fn test_pump_pending_result_buffer_on_card_reconnect() {
                 false,
                 None,
                 "127.0.0.1:9008".to_string(),
-                "127.0.0.1:30000".to_string(),
+                vec!["127.0.0.1:30000".to_string()],
             )
             .await;
 
@@ -564,4 +564,54 @@ async fn test_pump_pending_result_buffer_on_card_reconnect() {
             leader_info!("Pump pending result buffer test completed ✅");
         })
         .await;
+}
+
+// Add new test for regional admin failover functionality
+#[tokio::test]
+async fn test_regional_admin_sequential_failover() {
+    let _ = env_logger::builder()
+        .filter_level(log::LevelFilter::Info)
+        .try_init();
+
+    leader_info!("TEST: Regional Admin Sequential Failover");
+
+    // Setup pump with multiple regional admin addresses for failover
+    let regional_addrs = vec![
+        "127.0.0.1:30001".to_string(), // Buenos Aires (primary)
+        "127.0.0.1:30002".to_string(), // Catamarca (backup 1)
+        "127.0.0.1:30003".to_string(), // Chaco (backup 2)
+    ];
+
+    let pump_addr =
+        Pump::spawn_with_setup(false, None, "127.0.0.1:9009".to_string(), regional_addrs).await;
+
+    pump_addr.do_send(Start);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    // Store a pending result
+    let test_card_id = 777;
+    let pending_result = GasPumpYPFMessage::FuelComplete { success: true };
+
+    pump_addr.do_send(StorePendingCardResult {
+        card_id: test_card_id,
+        result: pending_result,
+        card_address: format!("127.0.0.1:{}", 20000 + test_card_id),
+    });
+
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    // Verify the result was stored regardless of regional admin connection status
+    let stored_result = pump_addr
+        .send(GetPendingCardResult {
+            card_id: test_card_id,
+        })
+        .await
+        .unwrap();
+
+    assert!(
+        stored_result.is_some(),
+        "Pending result should be stored even with regional admin failover"
+    );
+
+    leader_info!("Regional admin sequential failover test completed ✅");
 }

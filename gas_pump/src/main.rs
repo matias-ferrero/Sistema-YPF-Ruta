@@ -1,7 +1,7 @@
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
 use common::constants::{
-    ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
+    ADDRESS_PUMP_BASE, ADDRESS_REGIONAL_ADMIN, PROVINCES, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT,
     get_province_name, get_regional_admin_address,
 };
 use common::message::Start;
@@ -144,36 +144,56 @@ async fn main() {
 
     let mut addr_pumps: HashMap<u32, actix::Addr<Pump>> = HashMap::new();
     let leader_assigned = false;
-
     let mut pump_ports: HashMap<u32, bool> = HashMap::new();
-
     let leader_handle: Option<actix::Addr<Pump>> = None;
 
-    // Determine regional admin address based on province
-    let regional_admin_addr = if let Some((province_id, _)) = provincial_info {
-        match get_regional_admin_address(province_id) {
-            Some(addr) => addr.to_string(),
-            None => {
-                error!(
-                    "Failed to get regional admin address for province {}",
-                    province_id
-                );
-                format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT)
+    // Build sequential failover list of regional admin addresses
+    let regional_admin_addrs = if let Some((province_id, _)) = provincial_info {
+        let mut addrs = Vec::new();
+        let total_provinces = PROVINCES.len();
+
+        // Start with the selected province, then try next provinces sequentially
+        for i in 0..total_provinces {
+            let current_province_id = (province_id as usize + i) % total_provinces;
+            if let Some(addr) = get_regional_admin_address(current_province_id as u32) {
+                addrs.push(addr.to_string());
             }
         }
+
+        addrs
     } else {
-        format!("{}{}", ADDRESS_REGIONAL_ADMIN, REGIONAL_ADMIN_PORT)
+        // Default: sequential order starting from province 0
+        PROVINCES
+            .iter()
+            .map(|province| province.address.to_string())
+            .collect()
+        //                              ^^^^^^^^^ Add this field access
     };
 
     if let Some((province_id, province_name)) = provincial_info {
         info!(
-            "Pumps will connect to Regional Admin for {} at {}",
-            province_name, regional_admin_addr
+            "Pumps will connect to Regional Admin for {} (ID: {}) with sequential failover:",
+            province_name, province_id
         );
+
+        // Show failover sequence with province names
+        for (i, addr) in regional_admin_addrs.iter().enumerate() {
+            if let Some(province) = common::constants::PROVINCES
+                .iter()
+                .find(|p| p.address == addr)
+            {
+                let priority = if i == 0 {
+                    "PRIMARY"
+                } else {
+                    &format!("BACKUP {}", i)
+                };
+                info!("  {}: {} ({})", priority, province.name, addr);
+            }
+        }
     } else {
         info!(
-            "Pumps will connect to default Regional Admin at {}",
-            regional_admin_addr
+            "Pumps will connect to regional admins in default sequential order: {}",
+            regional_admin_addrs.len()
         );
     }
 
@@ -187,7 +207,7 @@ async fn main() {
             leader_assigned,
             leader_handle.clone(),
             bind_addr,
-            regional_admin_addr.clone(),
+            regional_admin_addrs.clone(), // Pass the prioritized list
         )
         .await;
         debug!("Sending Start message to pump...");

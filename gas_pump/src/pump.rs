@@ -2,7 +2,7 @@ use crate::message::PumpMessage;
 use crate::message::SendToRegionalAdmin;
 use crate::message::{
     ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, GetLeaderInfo, SetLeader,
-    StoreRegionalAdminConnection, TcpFuelRequest, UpdatePumps,
+    StoreRegionalAdminConnection, TcpFuelRequest, TryNextRegionalAdmin, UpdatePumps,
 };
 
 use actix::{Actor, Addr, Context, Handler, ResponseFuture};
@@ -51,7 +51,8 @@ pub struct Pump {
     pub election: Option<LeaderElection>,
     pub last_election: Option<Instant>,
     pub self_addr: Option<Addr<Pump>>,
-    pub regional_admin_addr: String,
+    pub regional_admin_addrs: Vec<String>,
+    pub current_regional_admin_index: usize,
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
     pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
 }
@@ -65,7 +66,7 @@ impl Pump {
         pumps: HashMap<String, bool>,
         _leader_assigned: bool,
         _leader_addr: Option<Addr<Pump>>,
-        regional_admin_addr: String,
+        regional_admin_addrs: Vec<String>,
     ) -> Self {
         Self {
             address: String::new(),
@@ -83,7 +84,8 @@ impl Pump {
             listener_started: false,
             election: None,
             last_election: None,
-            regional_admin_addr,
+            regional_admin_addrs,
+            current_regional_admin_index: 0,
             regional_admin_connection: None,
             pending_card_results: HashMap::new(),
         }
@@ -276,14 +278,14 @@ impl Pump {
         leader_assigned: bool,
         leader_handle: Option<Addr<Pump>>,
         bind_addr: String,
-        regional_admin_addr: String,
+        regional_admin_addrs: Vec<String>,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
                 HashMap::new(),
                 leader_assigned,
                 leader_handle,
-                regional_admin_addr.clone(),
+                regional_admin_addrs.clone(),
             );
 
             pump.address = bind_addr.clone();
@@ -755,12 +757,18 @@ impl Pump {
         }
     }
 
-    pub fn connect_to_regional_admin(&self) {
+    pub fn connect_to_regional_admin(&mut self) {
         if self.regional_admin_connection.is_some() {
-            return; // Already connected
+            return;
         }
 
-        let regional_addr = self.regional_admin_addr.clone();
+        if self.regional_admin_addrs.is_empty() {
+            error!("No regional admin addresses configured");
+            return;
+        }
+
+        let current_addr = self.regional_admin_addrs[self.current_regional_admin_index].clone();
+
         let pump_addr = match &self.self_addr {
             Some(addr) => addr.clone(),
             None => {
@@ -768,35 +776,33 @@ impl Pump {
                 return;
             }
         };
-        let my_address = self.address.clone();
 
-        // Try to determine which province this regional admin represents
-        let province_info = common::constants::PROVINCES
-            .iter()
-            .find(|p| p.address == regional_addr)
-            .map(|p| format!("{} (ID: {})", p.name, p.id))
-            .unwrap_or_else(|| "Unknown Province".to_string());
+        let my_address = self.address.clone();
+        let total_admins = self.regional_admin_addrs.len();
+        let current_index = self.current_regional_admin_index;
+
+        let province_info = self.get_province_info_for_address(&current_addr);
 
         regional_admin_info!(
-            "Pump {} connecting to Regional Admin for {} at {}",
+            "Pump {} connecting to Regional Admin for {} (sequential attempt {}/{})",
             my_address,
             province_info,
-            regional_addr
+            current_index + 1,
+            total_admins
         );
 
+        let regional_admin_addrs_clone = self.regional_admin_addrs.clone();
+
         actix::spawn(async move {
-            match tokio::net::TcpStream::connect(&regional_addr).await {
+            match tokio::net::TcpStream::connect(&current_addr).await {
                 Ok(stream) => {
                     regional_admin_info!(
-                        "Pump {} successfully connected to Regional Admin for {} at {}",
+                        "Pump {} CONNECTED to Regional Admin for {}",
                         my_address,
-                        province_info,
-                        regional_addr
+                        province_info
                     );
 
                     let (reader, writer) = stream.into_split();
-
-                    // Pass both reader and writer
                     let conn_actor = PumpRegionalAdminConnection::create(|_ctx| {
                         PumpRegionalAdminConnection::new(reader, writer)
                     });
@@ -807,16 +813,82 @@ impl Pump {
                 }
                 Err(e) => {
                     regional_admin_error!(
-                        "Failed to connect to Regional Admin for {} at {}: {}",
+                        "FAILED to connect to Regional Admin for {}: {}",
                         province_info,
-                        regional_addr,
                         e
                     );
-                    tokio::time::sleep(tokio::time::Duration::from_secs(5)).await;
-                    pump_addr.do_send(ConnectToRegionalAdmin);
+
+                    // Try failover to next regional admin
+                    pump_addr.do_send(TryNextRegionalAdmin {
+                        failed_address: current_addr,
+                        regional_admin_addrs: regional_admin_addrs_clone,
+                        current_index,
+                    });
                 }
             }
         });
+    }
+
+    fn try_next_regional_admin(&mut self, failed_address: String, current_index: usize) {
+        if self.regional_admin_addrs.is_empty() {
+            regional_admin_error!("No regional admin addresses available for failover");
+            return;
+        }
+
+        // Move to next regional admin in the list
+        let next_index = (current_index + 1) % self.regional_admin_addrs.len();
+
+        // If we've gone through all admins, wait before retrying from the beginning
+        if next_index == 0 && current_index > 0 {
+            regional_admin_info!(
+                "Pump {} completed full sequential failover cycle, waiting 10s before retry",
+                self.address
+            );
+
+            if let Some(self_addr) = self.self_addr.clone() {
+                tokio::spawn(async move {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    self_addr.do_send(ConnectToRegionalAdmin);
+                });
+            }
+            return;
+        }
+
+        self.current_regional_admin_index = next_index;
+        let next_addr = &self.regional_admin_addrs[next_index];
+
+        let (failed_province_info, next_province_info) = (
+            self.get_province_info_for_address(&failed_address),
+            self.get_province_info_for_address(next_addr),
+        );
+
+        regional_admin_info!(
+            "Pump {} SEQUENTIAL FAILOVER: {} → {} (attempt {}/{})",
+            self.address,
+            failed_province_info,
+            next_province_info,
+            next_index + 1,
+            self.regional_admin_addrs.len()
+        );
+
+        // Reset connection and try the next one
+        self.regional_admin_connection = None;
+
+        // Small delay before attempting next connection
+        if let Some(self_addr) = self.self_addr.clone() {
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                self_addr.do_send(ConnectToRegionalAdmin);
+            });
+        }
+    }
+
+    fn get_province_info_for_address(&self, address: &str) -> String {
+        common::constants::PROVINCES
+            .iter()
+            .find(|p| p.address == address)
+            .map(|p| format!("{} (ID: {})", p.name, p.id))
+            .unwrap_or_else(|| format!("Unknown ({})", address))
     }
 
     /// Get this pump's ID for comparison in Bully algorithm
@@ -1823,5 +1895,13 @@ impl Handler<StorePendingCardResult> for Pump {
     fn handle(&mut self, msg: StorePendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
         self.pending_card_results
             .insert(msg.card_id, (msg.result, msg.card_address));
+    }
+}
+
+impl Handler<TryNextRegionalAdmin> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: TryNextRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
+        self.try_next_regional_admin(msg.failed_address, msg.current_index);
     }
 }
