@@ -535,6 +535,21 @@ impl Pump {
                             "Failed to send FuelComplete to card {}: {}",
                             req_data.card_id, e
                         );
+
+                        let pending_response = GasPumpYPFMessage::FuelComplete {
+                            success: payment_accepted,
+                        };
+                        let _ = pump_addr
+                            .send(StorePendingCardResult {
+                                card_id: req_data.card_id,
+                                card_address: card_addr.clone(),
+                                result: pending_response,
+                            })
+                            .await;
+                        fuel_info!(
+                            "Stored pending result for card {} due to send failure",
+                            req_data.card_id
+                        );
                     } else {
                         fuel_info!(
                             "✅ Successfully sent FuelComplete to card {}",
@@ -2139,7 +2154,17 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
             // Send the result through the channel
             if sender.send(msg.accepted).is_err() {
                 error!(
-                    "Failed to send payment result to card {} - channel closed",
+                    "Failed to send payment result to card {} - channel closed, storing as pending",
+                    msg.expense.card_id
+                );
+
+                let pending_response = GasPumpYPFMessage::FuelComplete {
+                    success: msg.accepted,
+                };
+                self.pending_card_results
+                    .insert(msg.expense.card_id, (pending_response, String::new()));
+                fuel_info!(
+                    "Stored pending result for card {} after channel closure",
                     msg.expense.card_id
                 );
             }
@@ -2166,7 +2191,17 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
             }
         } else {
             regional_admin_info!(
-                "⚠️ No waiting channel or pump mapping found for card_id {} - card may have timed out or disconnected",
+                "⚠️ No waiting channel or pump mapping found for card_id {} - card may have timed out or disconnected, storing as pending",
+                msg.expense.card_id
+            );
+
+            let pending_response = GasPumpYPFMessage::FuelComplete {
+                success: msg.accepted,
+            };
+            self.pending_card_results
+                .insert(msg.expense.card_id, (pending_response, String::new()));
+            fuel_info!(
+                "Stored pending result for card {} - will be delivered on reconnection",
                 msg.expense.card_id
             );
         }
