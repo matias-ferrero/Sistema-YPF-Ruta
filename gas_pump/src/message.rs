@@ -156,3 +156,11 @@ pub struct QuicResponse<T> {
     pub error_message: Option<String>,
     pub timestamp: u64,
 }
+
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct TryNextRegionalAdmin {
+    pub failed_address: String,
+    pub regional_admin_addrs: Vec<String>,
+    pub current_index: usize,
+}

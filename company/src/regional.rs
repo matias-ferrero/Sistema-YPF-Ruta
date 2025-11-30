@@ -144,7 +144,8 @@ impl RegionalAdminHandler {
         if let Some(mut writer) = self.writer.take() {
             let payload_clone = payload.clone();
             let fut = async move {
-                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_clone).await;
+                let res =
+                    TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_clone).await;
                 (writer, res)
             }
             .into_actor(self)
