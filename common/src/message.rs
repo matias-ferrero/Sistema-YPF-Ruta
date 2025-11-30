@@ -5,17 +5,21 @@ use serde::{Deserialize, Serialize};
  * Msg types used in the TCP Protocol as operation codes.
  * We could put #[repr(u8)] here for better serialization operation codes
  */
-#[derive(Serialize, Deserialize, Debug, Clone)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
 pub enum MsgType {
     FuelRequest,
     FuelComplete,
     PumpExpense,
     PaymentProcessed,
+    CardReconnect,
     AskTotalBalance = 10,
     ChargeBalance = 11,
     CheckLimit = 12,
     EstablishCarBalance = 13,
     CheckExpenses = 14,
+    GetPendingCardResult,
+    NoPendingResult,
+    GetPendingResult,
 }
 
 impl MsgType {
@@ -104,6 +108,11 @@ pub enum CompanyMessage {
         expense: Expense,
         accepted: bool,
     },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct CardReconnect {
+    pub card_id: u32,
 }
 
 /*-------------------PUMP MESSAGES------------------------------- */
@@ -240,7 +249,7 @@ pub struct EstablishCarBalance {
 pub struct CheckExpenses;
 
 #[allow(dead_code)]
-#[derive(Message, Debug, Clone)]
+#[derive(Message, Debug, Clone, Serialize, Deserialize)]
 #[rtype(result = "Option<GasPumpYPFMessage>")]
 pub struct GetPendingCardResult {
     pub card_id: u32,

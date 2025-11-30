@@ -1,5 +1,5 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, System, WrapFuture};
-use common::message::{GasPumpYPFMessage, GetPendingCardResult, MsgType};
+use common::message::{GasPumpYPFMessage, MsgType};
 use common::tcp_protocol::TCPProtocol;
 use log::debug;
 use std::io::Result;
@@ -24,7 +24,6 @@ pub struct Card {
     fuel_complete_sender: mpsc::UnboundedSender<FuelComplete>,
     tcp_writer: Option<OwnedWriteHalf>,
     reader_task_cancel_token: Option<CancellationToken>,
-    pending_result: Option<GasPumpYPFMessage>,
 }
 
 impl Card {
@@ -42,7 +41,6 @@ impl Card {
             fuel_complete_sender,
             tcp_writer: None,
             reader_task_cancel_token: None,
-            pending_result: None,
         })
     }
 
@@ -101,30 +99,36 @@ impl Actor for Card {
 
     fn started(&mut self, ctx: &mut Self::Context) {
         let gas_pump_address = self.gas_pump_address.clone();
+        let card_id = self.card_id;
 
-        let fut = async move { TCPProtocol::new(&gas_pump_address).await }
-            .into_actor(self)
-            .map(|result, actor, ctx| match result {
-                Ok(tcp_protocol) => {
-                    let (reader, writer) = tcp_protocol.into_split();
-                    actor.tcp_writer = Some(writer);
+        let fut = async move {
+            // Small delay to allow any existing connections to close
+            tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+            debug!("Card {} connecting to pump {}", card_id, gas_pump_address);
+            TCPProtocol::new(&gas_pump_address).await
+        }
+        .into_actor(self)
+        .map(|result, actor, ctx| match result {
+            Ok(tcp_protocol) => {
+                let (reader, writer) = tcp_protocol.into_split();
+                actor.tcp_writer = Some(writer);
 
-                    let cancel_token = CancellationToken::new();
-                    actor.reader_task_cancel_token = Some(cancel_token.clone());
+                let cancel_token = CancellationToken::new();
+                actor.reader_task_cancel_token = Some(cancel_token.clone());
 
-                    let card_addr = ctx.address();
-                    actor.spawn_reader_task(reader, cancel_token, card_addr);
-                }
-                Err(e) => {
-                    debug!(
-                        "Failed to connect to gas pump at {}: {}",
-                        actor.gas_pump_address, e
-                    );
-                    debug!("Terminating program - cannot proceed without gas pump connection");
-                    System::current().stop();
-                    std::process::exit(1);
-                }
-            });
+                let card_addr = ctx.address();
+                actor.spawn_reader_task(reader, cancel_token, card_addr);
+            }
+            Err(e) => {
+                debug!(
+                    "Failed to connect to gas pump at {}: {}",
+                    actor.gas_pump_address, e
+                );
+                debug!("Terminating program - cannot proceed without gas pump connection");
+                System::current().stop();
+                std::process::exit(1);
+            }
+        });
 
         ctx.wait(fut);
     }
@@ -182,37 +186,10 @@ impl Handler<FuelComplete> for Card {
     type Result = ();
 
     fn handle(&mut self, msg: FuelComplete, _ctx: &mut Self::Context) -> Self::Result {
-        // Store the result as pending before forwarding
-        self.pending_result = Some(GasPumpYPFMessage::FuelComplete {
-            success: msg.success,
-        });
-
         if let Err(e) = self.fuel_complete_sender.send(msg) {
             debug!("Failed to send FuelComplete to CardClient: {}", e);
         } else {
             debug!("Sent FuelComplete to CardClient via mpsc channel");
-        }
-    }
-}
-
-impl Handler<GetPendingCardResult> for Card {
-    type Result = Option<GasPumpYPFMessage>;
-
-    fn handle(&mut self, msg: GetPendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
-        if msg.card_id == self.card_id {
-            let pending = self.pending_result.take();
-            if pending.is_some() {
-                debug!("Card {} returning pending result", msg.card_id);
-            } else {
-                debug!("Card {} has no pending result", msg.card_id);
-            }
-            pending
-        } else {
-            debug!(
-                "Card {} ignoring request for card {}",
-                self.card_id, msg.card_id
-            );
-            None
         }
     }
 }

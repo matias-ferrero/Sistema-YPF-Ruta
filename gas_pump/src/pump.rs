@@ -360,14 +360,89 @@ impl Pump {
     ) {
         let (mut reader, mut writer) = stream.into_split();
 
-        let (req_data, card_addr) =
-            match Self::parse_incoming_fuel_request_from_tcp(&mut reader).await {
-                Ok(v) => v,
-                Err(e) => {
-                    error!("parse error from {}: {}", peer_addr, e);
-                    return;
-                }
-            };
+        // First, read the message type to determine how to handle the connection
+        let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
+            Ok(mt) => mt,
+            Err(e) => {
+                error!("Failed to read msg type from {}: {}", peer_addr, e);
+                return;
+            }
+        };
+
+        match msg_type {
+            MsgType::GetPendingResult => {
+                Self::handle_get_pending_result(&mut reader, &mut writer, pump_addr).await;
+            }
+            MsgType::FuelRequest => {
+                Self::handle_fuel_request(&mut reader, &mut writer, peer_addr, pump_addr).await;
+            }
+            _ => {
+                error!("Unexpected MsgType received: {:?}", msg_type);
+            }
+        }
+    }
+
+    async fn handle_get_pending_result(
+        reader: &mut OwnedReadHalf,
+        writer: &mut OwnedWriteHalf,
+        pump_addr: Addr<Pump>,
+    ) {
+        // 2. Leer el payload con el card_id
+        let query = match TCPProtocol::receive_msg_from_reader::<GetPendingCardResult>(reader).await
+        {
+            Ok(q) => q,
+            Err(e) => {
+                error!("Failed to read GetPendingCardResult payload: {}", e);
+                return;
+            }
+        };
+
+        fuel_info!("Checking for pending result for card {}", query.card_id);
+
+        // 3. Consultar el buffer de resultados pendientes
+        let pending_result = pump_addr
+            .send(GetPendingCardResult {
+                card_id: query.card_id,
+            })
+            .await
+            .ok()
+            .flatten();
+
+        // 4. Responder por TCP
+        if let Some(result) = pending_result {
+            fuel_info!(
+                "Found pending result for card {}, sending response",
+                query.card_id
+            );
+            let _ = TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &result).await;
+
+            // Remove the pending result after sending
+            let _ = pump_addr
+                .send(RemovePendingCardResult {
+                    card_id: query.card_id,
+                })
+                .await;
+        } else {
+            fuel_info!("No pending result found for card {}", query.card_id);
+            // Opcional: puedes enviar un mensaje especial si no hay resultado
+            // For now, we'll just close the connection
+        }
+    }
+
+    async fn handle_fuel_request(
+        reader: &mut OwnedReadHalf,
+        writer: &mut OwnedWriteHalf,
+        peer_addr: String,
+        pump_addr: Addr<Pump>,
+    ) {
+        // Parse the fuel request payload
+        let (req_data, card_addr) = match Self::parse_fuel_request_payload(reader).await {
+            Ok(v) => v,
+            Err(e) => {
+                error!("parse error from {}: {}", peer_addr, e);
+                return;
+            }
+        };
 
         // Check if there are pending results for this card ID BEFORE processing the new request
         let pending_result = pump_addr
@@ -384,8 +459,8 @@ impl Pump {
                 card_addr
             );
 
-            let _ = TCPProtocol::send_with_writer(&mut writer, MsgType::FuelComplete, &pending_msg)
-                .await;
+            let _ =
+                TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &pending_msg).await;
 
             let _ = pump_addr
                 .send(RemovePendingCardResult {
@@ -415,7 +490,7 @@ impl Pump {
         //TODO SACAR ES POR TEST
         tokio::time::sleep(Duration::from_secs(10)).await;
 
-        if let Err(e) = Self::send_fuel_complete(&mut writer, ack).await {
+        if let Err(e) = Self::send_fuel_complete(writer, ack).await {
             error!("failed to reply to card {}: {}", peer_addr, e);
 
             // If we failed to send the response, store it as pending for this card
@@ -428,7 +503,41 @@ impl Pump {
                         result: pending_response,
                     })
                     .await;
+                fuel_info!(
+                    "Stored pending result for card {} due to send failure with pump address",
+                    req_data.card_id
+                );
             }
+        }
+    }
+
+    async fn parse_fuel_request_payload(
+        reader: &mut OwnedReadHalf,
+    ) -> Result<(FuelRequestData, String), String> {
+        let msg = TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(reader)
+            .await
+            .map_err(|e| format!("failed to read FuelRequest payload: {}", e))?;
+
+        if let GasPumpYPFMessage::FuelRequest {
+            request,
+            card_address,
+        } = msg
+        {
+            Ok((request, card_address))
+        } else {
+            Err("unexpected GasPumpYPFMessage variant".to_string())
+        }
+    }
+
+    pub async fn parse_incoming_fuel_request_from_tcp(
+        reader: &mut tokio::net::tcp::OwnedReadHalf,
+    ) -> Result<(FuelRequestData, String), String> {
+        let msg_type = TCPProtocol::receive_msg_type_from_reader(reader)
+            .await
+            .map_err(|e| format!("failed to read msg type: {}", e))?;
+        match msg_type {
+            MsgType::FuelRequest => Self::parse_fuel_request_payload(reader).await,
+            _ => Err(format!("unexpected MsgType: {:?}", msg_type)),
         }
     }
 
@@ -547,31 +656,6 @@ impl Pump {
             }
             Ok(_) => Ok(None),
             Err(e) => Err(format!("Failed to parse request: {}", e)),
-        }
-    }
-
-    pub async fn parse_incoming_fuel_request_from_tcp(
-        reader: &mut tokio::net::tcp::OwnedReadHalf,
-    ) -> Result<(FuelRequestData, String), String> {
-        let msg_type = TCPProtocol::receive_msg_type_from_reader(reader)
-            .await
-            .map_err(|e| format!("failed to read msg type: {}", e))?;
-        match msg_type {
-            MsgType::FuelRequest => {
-                let msg = TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(reader)
-                    .await
-                    .map_err(|e| format!("failed to read FuelRequest payload: {}", e))?;
-                if let GasPumpYPFMessage::FuelRequest {
-                    request,
-                    card_address,
-                } = msg
-                {
-                    Ok((request, card_address))
-                } else {
-                    Err("unexpected GasPumpYPFMessage variant".to_string())
-                }
-            }
-            _ => Err(format!("unexpected MsgType: {:?}", msg_type)),
         }
     }
 
@@ -1220,7 +1304,7 @@ impl Handler<Election> for Pump {
             let msg_copy = msg.clone(); // Ensure Election derives Clone
             use actix::AsyncContext; // Import AsyncContext to use run_later
             _ctx.run_later(std::time::Duration::from_millis(100), move |act, ctx| {
-                if (!act.addr_pumps.is_empty()) {
+                if !act.addr_pumps.is_empty() {
                     election_info!("Retrying deferred Election for pump {}", act.address);
                     let _ = ctx.address().try_send(msg_copy);
                 } else {

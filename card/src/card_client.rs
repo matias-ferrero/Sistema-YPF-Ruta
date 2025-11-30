@@ -6,9 +6,8 @@ use tokio::sync::mpsc;
 
 use crate::card::Card;
 use crate::message::{FuelComplete, FuelRequest};
-use actix::prelude::*;
-use common::message::GasPumpYPFMessage;
-use common::message::GetPendingCardResult;
+use common::message::{CardReconnect, GasPumpYPFMessage, GetPendingCardResult, MsgType};
+use common::tcp_protocol::TCPProtocol;
 
 /*
  * CardClient:
@@ -30,38 +29,25 @@ impl CardClient {
     }
 
     pub async fn run(&self) -> Result<()> {
+        if let Some((pump_addr, pending_msg)) = self.check_pending_result_broadcast().await? {
+            println!(
+                "✅ Resultado pendiente recibido de {}: {:?}",
+                pump_addr, pending_msg
+            );
+            // Aquí podrías decidir si continuar o salir
+            return Ok(());
+        }
+
         let gas_pump_address = self.choose_gas_pump()?;
         println!("⛽ Gas pump chosen: {:?}", gas_pump_address);
 
+        // Create card actor and process fuel request
         let (tx, mut rx) = mpsc::unbounded_channel::<FuelComplete>();
-
         let card = Card::new(self.company_id, self.card_id, &gas_pump_address, tx)?;
         let card_addr = card.start();
 
-        // 1. Ask for pending result
-        card_addr.do_send(GetPendingCardResult {
-            card_id: self.card_id,
-        });
-
-        // 2. Wait for possible pending result (with timeout)
-        let mut got_pending = false;
-        tokio::select! {
-            res = rx.recv() => {
-                if let Some(fuel_complete) = res {
-                    got_pending = true;
-                    if fuel_complete.success {
-                        println!("✅ Previous charge completed");
-                    } else {
-                        eprintln!("❌ Previous charge failed");
-                    }
-                }
-            }
-            _ = tokio::time::sleep(std::time::Duration::from_secs(2)) => {
-                // Timeout, no pending result
-            }
-        }
-
-        // 3. Now send a new fuel request
+        // Reconnect card
+        // Process new fuel request
         let liters: u32 = self.choose_liters_to_load()?;
         self.send_fuel_request(&card_addr, liters);
         self.waiting_for_charge_completion(&mut rx).await;
@@ -70,6 +56,8 @@ impl CardClient {
 
         Ok(())
     }
+
+    // Remove the check_for_pending_result method since we're using automatic detection
 
     fn choose_gas_pump(&self) -> Result<String> {
         print!(
@@ -116,5 +104,62 @@ impl CardClient {
                 debug!("Failed to receive charge completion notification");
             }
         }
+    }
+    async fn check_pending_result_broadcast(&self) -> Result<Option<(String, GasPumpYPFMessage)>> {
+        print!("¿Tiene gastos pendientes? (yes/no): ");
+        stdout().flush()?;
+        let mut answer = String::new();
+        stdin().read_line(&mut answer)?;
+        let answer = answer.trim().to_lowercase();
+
+        if answer != "yes" {
+            return Ok(None);
+        }
+
+        print!(
+            "Ingrese direcciones de pumps separadas por coma (ej: 127.0.0.1:9001,127.0.0.1:9002): "
+        );
+        stdout().flush()?;
+        let mut pumps_input = String::new();
+        stdin().read_line(&mut pumps_input)?;
+        let pump_addresses: Vec<String> = pumps_input
+            .trim()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+
+        for pump_addr in pump_addresses {
+            println!("Consultando pump {}...", pump_addr);
+            if let Ok(_) = TCPProtocol::new(&pump_addr).await {
+                let stream = tokio::net::TcpStream::connect(&pump_addr).await?;
+                let (mut _reader, mut writer) = stream.into_split();
+
+                TCPProtocol::send_with_writer(
+                    &mut writer,
+                    MsgType::GetPendingResult,
+                    &GetPendingCardResult {
+                        card_id: self.card_id,
+                    },
+                )
+                .await?;
+
+                // Espera respuesta del pump
+                if let Ok(pending_msg) =
+                    TCPProtocol::receive_msg_from_reader::<GasPumpYPFMessage>(&mut _reader).await
+                {
+                    println!(
+                        "📋 Pump {} tiene resultado pendiente para la tarjeta {}: {:?}",
+                        pump_addr, self.card_id, pending_msg
+                    );
+                    return Ok(Some((pump_addr, pending_msg)));
+                }
+            }
+        }
+        println!(
+            "❌ Ningún pump tiene resultado pendiente para la tarjeta {}",
+            self.card_id
+        );
+        Ok(None)
     }
 }

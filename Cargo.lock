@@ -459,6 +459,7 @@ checksum = "135b12329e5e3ce057a9f972339ea52bc954fe1e9358ef27f95e89716fbc5424"
 name = "integration-tests"
 version = "0.1.0"
 dependencies = [
+ "actix",
  "card",
  "colored",
  "common",
