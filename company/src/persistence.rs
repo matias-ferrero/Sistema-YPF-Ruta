@@ -26,6 +26,7 @@ pub struct PendingConfirmation {
     pub accepted: bool,
     pub timestamp: u64, // Unix timestamp in seconds
     pub retry_count: u32,
+    pub regional_admin_id: String,
 }
 
 #[derive(Serialize, Deserialize)]

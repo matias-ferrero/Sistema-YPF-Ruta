@@ -41,9 +41,11 @@ impl CardClient {
 
         debug!("Looking for available gas pump...");
         //TODO ask for provincia entonces es variable este tope
-        let gas_pump_address = self
-            .find_available_gas_pump(ADDRESS_SERVICE_STATION, 9000, 9010)
-            .await?;
+        // let gas_pump_address = self
+        //     .find_available_gas_pump(ADDRESS_SERVICE_STATION, 9000, 9010)
+        //     .await?;
+        // TODO: cambiar esto. lo pongo asi pq solo funciona mandandole al lider.
+        let gas_pump_address = format!("{}:{}", ADDRESS_SERVICE_STATION, 9004);
         println!("⛽ Gas pump chosen: {}", gas_pump_address);
 
         // Create card actor and process fuel request

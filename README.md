@@ -642,9 +642,11 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 | **Pump**              | **Pump**              | `UpdatePumps { addr_pumps: HashMap<...> }`                          | Actix                  | Actualiza la lista de surtidores disponibles                  |
 | **Pump**              | **Pump**              | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
 | **Pump (líder)**      | **RegionalAdmin**     | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
-| **RegionalAdmin**     | **CompanyHandler**    | `PumpExpense { pump_address, expense }`                             | TCP (via SendToClient) | Reenvía gasto a la empresa correspondiente                    |
-| **CompanyHandler**    | **RegionalAdmin**     | `PaymentProcessed { pump_address, expense }`                        | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
+| **RegionalAdmin**     | **CompanyHandler**    | `PaymentProcessedAck { pump_address, expense }`                | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
 | **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { gas_pump_address, expense }`             | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
+| **CompanyHandler**    | **RegionalAdminHandler** | `StoreRegionalAdminHandler { regional_admin_id, handler }`  | Actix                  | Almacena handler del Regional Admin para envío de respuestas  |
+| **CompanyHandler**    | **RegionalAdminHandler** | `SendPaymentProcessed { pump_address, expense, accepted }`  | Actix                  | Solicita envío de PaymentProcessed al Regional Admin vía TCP  |
+| **RegionalAdminHandler** | **RegionalAdmin**  | `PaymentProcessed { pump_address, expense, accepted }`          | TCP                    | Envía confirmación de pago procesado                          |
 | **CompanyAdminActor** | **CompanyHandler**    | `AskTotalBalance`                                                   | TCP                    | Solicita saldo total de la empresa                            |
 | **CompanyAdminActor** | **CompanyHandler**    | `ChargeBalance { amount: u32 }`                                     | TCP                    | Carga saldo en la cuenta de la empresa                        |
 | **CompanyAdminActor** | **CompanyHandler**    | `CheckLimit { card_id: String }`                                    | TCP                    | Consulta límite de una tarjeta                                |
@@ -781,6 +783,7 @@ struct PendingConfirmation {
     accepted: bool,
     timestamp: u64,      // Unix timestamp en segundos
     retry_count: u32,    // Contador de reintentos
+    regional_admin_id: String,  // ID del Regional Admin que envió el expense
 }
 ```
 
@@ -794,9 +797,9 @@ struct PendingConfirmation {
 2. **Antes** de enviar: Crea `PendingConfirmation` con `retry_count=0`
 3. Agrega al HashMap `pending_confirmations` con clave única
 4. **Persiste estado completo** a JSON en disco
-5. Envía mensaje `PaymentProcessed` al RegionalAdmin (TODO: implementar envío)
-6. Al recibir `PaymentProcessedAck` del Pump: Remueve de `pending_confirmations` y persiste
-7. Cada 5 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
+5. Envía mensaje `PaymentProcessed` al RegionalAdmin vía `RegionalAdminHandler`
+6. Al recibir `PaymentProcessedAck` del RegionalAdmin: Remueve de `pending_confirmations` y persiste
+7. Cada 30 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
 
 #### **Capa 2: RegionalAdmin (Buffer en Memoria)**
 
@@ -816,16 +819,18 @@ struct PendingMessage {
 **Lógica de buffering:**
 -   Se buffera mensaje si:
     1. **Connection actor no establecido:** `pump_connections.get(pump_address).is_none()` al recibir `CompanyPaymentProcessed`
-    2. **Writer no disponible:** `ConnectionActor` detecta `writer.is_none()` al intentar enviar
-    3. **Falla envío TCP:** `TCPProtocol::send_with_writer()` retorna error, el `ConnectionActor` envía `SendToPumpFailed`
+    2. **Falla envío TCP:** `TCPProtocol::send_with_writer()` retorna error, el `ConnectionActor` envía `SendToPumpFailed` que buffera y remueve conexión rota
+-   **Almacenamiento de conexión:** Al recibir `PumpExpense` con `connection_actor`, lo almacena en `pump_connections` si no existe
 -   **Reintento periódico:** Cada 5 segundos (vía `run_interval`) verifica pumps reconectados y reenvía mensajes bufferados
--   **Reenvío en reconexión:** Al recibir `PumpConnection`, entrega inmediatamente todos los mensajes pendientes para ese pump
+-   **Reenvío en reconexión:** Al almacenar nueva conexión para un pump, entrega inmediatamente todos los mensajes pendientes para ese pump
 -   **ACK a Company:** Solo envía `PaymentProcessedAck` tras confirmación exitosa (`SendToPumpSuccess`)
+-   **Sin re-buffering:** Si un mensaje ya está bufferado, no se vuelve a bufferar en reintentos
 
 **Notificaciones de falla/éxito:**
 -   `SendToPumpFailed { pump_address, msg_type, expense, accepted }`: Notifica al RegionalAdmin cuando:
     - El writer TCP no está disponible (`writer.is_none()`)
     - El envío TCP falla (`TCPProtocol::send_with_writer` retorna error)
+    - Buffera el mensaje y remueve la conexión rota de `pump_connections`
 -   `SendToPumpSuccess { pump_address, expense }`: Notifica al RegionalAdmin tras envío TCP exitoso
     - RegionalAdmin envía `PaymentProcessedAck` a Company solo tras recibir este mensaje
 
@@ -840,6 +845,6 @@ struct PendingMessage {
 **Limitaciones conocidas:**
 
 -   **No hay deduplicación en Pump:** Mensajes reenviados múltiples veces podrían procesarse duplicadamente
--   **Envío desde Company no implementado:** El TODO indica que falta implementar el envío real de `PaymentProcessed` al RegionalAdmin
 -   **Max 10 reintentos:** Confirmaciones que superan este límite se registran en logs pero no se eliminan del estado persistido
+-   **Intervalo de reintento fijo:** Company reintenta cada 30 segundos (configurable vía constante `RETRY_INTERVAL_SECS`)
 

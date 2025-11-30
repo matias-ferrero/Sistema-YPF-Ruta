@@ -6,7 +6,7 @@ use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, l
 use log::debug;
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
-use tokio::io::AsyncWriteExt;
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::connection_actor::RegionalAdminConnectionActor;
@@ -101,18 +101,59 @@ impl RegionalAdmin {
                             province_id,
                             peer_address
                         );
-                        let (reader, writer) = stream.into_split();
-                        let conn_actor = RegionalAdminConnectionActor::start(
-                            reader,
-                            writer,
-                            admin_addr.clone(),
-                            peer_address.to_string(),
-                        );
 
-                        admin_addr.do_send(PumpConnection {
-                            pump_address: peer_address.to_string(),
-                            connection: conn_actor,
-                        });
+                        let (read_half, write_half) = stream.into_split();
+                        let mut buf_reader = tokio::io::BufReader::new(read_half);
+                        let mut handshake = String::new();
+
+                        match buf_reader.read_line(&mut handshake).await {
+                            Ok(_) => {
+                                let pump_address = if let Some(addr) =
+                                    handshake.strip_prefix("PUMP ")
+                                {
+                                    addr.trim().to_string()
+                                } else {
+                                    crash_info!(
+                                        "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
+                                        province_name,
+                                        province_id,
+                                        peer_address,
+                                        handshake.trim()
+                                    );
+                                    continue;
+                                };
+
+                                fuel_info!(
+                                    "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {}",
+                                    province_name,
+                                    province_id,
+                                    pump_address
+                                );
+
+                                let reader = buf_reader.into_inner();
+                                let conn_actor = RegionalAdminConnectionActor::start(
+                                    reader,
+                                    write_half,
+                                    admin_addr.clone(),
+                                    pump_address.clone(),
+                                );
+
+                                admin_addr.do_send(PumpConnection {
+                                    pump_address,
+                                    connection: conn_actor,
+                                });
+                            }
+                            Err(e) => {
+                                crash_info!(
+                                    "❌ RegionalAdmin for {} (ID: {}) failed to read handshake from {}: {}",
+                                    province_name,
+                                    province_id,
+                                    peer_address,
+                                    e
+                                );
+                                continue;
+                            }
+                        }
                     }
                     Err(e) => {
                         crash_info!(
@@ -416,28 +457,49 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
         }
 
         if let Some(pump_conn_actor) = self.pump_connections.get(&msg.pump_address) {
+            fuel_debug!(
+                "📤 RegionalAdmin {} sending PaymentProcessed to connected pump '{}'",
+                self.id,
+                msg.pump_address
+            );
             pump_conn_actor.do_send(SendPaymentProcessedToPump {
                 pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
                 accepted: msg.accepted,
             });
         } else {
-            crash_info!(
-                "❌ RegionalAdmin {} pump '{}' not connected - buffering payment message (in-memory only)",
+            fuel_info!(
+                "⚠️ RegionalAdmin {} pump '{}' not in connections - buffering PaymentProcessed (waiting for pump to send next expense)",
                 self.id,
                 msg.pump_address
             );
 
-            let pending_msg = PendingMessage {
-                msg_type: MsgType::PaymentProcessed,
-                message: PendingMessageType::PaymentProcessed {
-                    expense: msg.expense.clone(),
-                    accepted: msg.accepted,
-                },
-                timestamp: Self::current_timestamp(),
-            };
+            // Check if this message is already buffered to prevent duplicates
+            let already_buffered = self.pending_messages
+                .get(&msg.pump_address)
+                .map(|msgs| {
+                    msgs.iter().any(|pm| {
+                        matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
+                            if expense.card_id == msg.expense.card_id
+                            && expense.total == msg.expense.total
+                            && expense.date == msg.expense.date
+                            && *accepted == msg.accepted)
+                    })
+                })
+                .unwrap_or(false);
 
-            self.buffer_msg(&msg.pump_address, pending_msg);
+            if !already_buffered {
+                let pending_msg = PendingMessage {
+                    msg_type: MsgType::PaymentProcessed,
+                    message: PendingMessageType::PaymentProcessed {
+                        expense: msg.expense.clone(),
+                        accepted: msg.accepted,
+                    },
+                    timestamp: Self::current_timestamp(),
+                };
+
+                self.buffer_msg(&msg.pump_address, pending_msg);
+            }
         }
     }
 }
@@ -460,21 +522,51 @@ impl Handler<SendToPumpFailed> for RegionalAdmin {
 
     fn handle(&mut self, msg: SendToPumpFailed, _ctx: &mut Self::Context) -> Self::Result {
         crash_info!(
-            "❌ RegionalAdmin {} send failed for pump '{}', msg_type {:?} - buffering message",
+            "❌ RegionalAdmin {} send FAILED for pump '{}', msg_type {:?} - connection broken",
             self.id,
             msg.pump_address,
             msg.msg_type
         );
 
-        let pending_msg = PendingMessage {
-            msg_type: msg.msg_type,
-            message: PendingMessageType::PaymentProcessed {
-                expense: msg.expense.clone(),
-                accepted: msg.accepted,
-            },
-            timestamp: Self::current_timestamp(),
-        };
+        if self.pump_connections.remove(&msg.pump_address).is_some() {
+            fuel_info!(
+                "🔌 RegionalAdmin {} removed BROKEN connection for pump '{}'",
+                self.id,
+                msg.pump_address
+            );
+        }
 
-        self.buffer_msg(&msg.pump_address, pending_msg);
+        // Check if this message is already buffered to prevent duplicates
+        let already_buffered = self
+            .pending_messages
+            .get(&msg.pump_address)
+            .map(|msgs| {
+                msgs.iter().any(|pm| {
+                    matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
+                        if expense.card_id == msg.expense.card_id
+                        && expense.total == msg.expense.total
+                        && expense.date == msg.expense.date
+                        && *accepted == msg.accepted)
+                })
+            })
+            .unwrap_or(false);
+
+        if !already_buffered {
+            fuel_info!(
+                "📦 RegionalAdmin {} buffering failed message for pump '{}' (will retry when pump reconnects)",
+                self.id,
+                msg.pump_address
+            );
+            let pending_msg = PendingMessage {
+                msg_type: msg.msg_type,
+                message: PendingMessageType::PaymentProcessed {
+                    expense: msg.expense.clone(),
+                    accepted: msg.accepted,
+                },
+                timestamp: Self::current_timestamp(),
+            };
+
+            self.buffer_msg(&msg.pump_address, pending_msg);
+        }
     }
 }

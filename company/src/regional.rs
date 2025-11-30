@@ -35,6 +35,15 @@ use common::tcp_protocol::TCPProtocol;
 pub struct ForwardPumpExpense {
     pub pump_address: String,
     pub expense: Expense,
+    pub regional_admin_id: String,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SendPaymentProcessed {
+    pub pump_address: String,
+    pub expense: Expense,
+    pub accepted: bool,
 }
 
 #[derive(Message)]
@@ -80,6 +89,7 @@ impl RegionalAdminHandler {
     fn spawn_read_loop(&mut self, ctx: &mut Context<Self>, cancel_token: CancellationToken) {
         let mut reader = self.reader.take().expect("reader missing");
         let addr = ctx.address();
+        let reg_admin_id = self.reg_admin_id.clone();
         tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -94,7 +104,11 @@ impl RegionalAdminHandler {
                                 MsgType::PumpExpense => {
                                     match TCPProtocol::receive_msg_from_reader(&mut reader).await {
                                         Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
-                                            addr.do_send(ForwardPumpExpense { pump_address, expense });
+                                            addr.do_send(ForwardPumpExpense {
+                                                pump_address,
+                                                expense,
+                                                regional_admin_id: reg_admin_id.clone(),
+                                            });
                                         }
                                         Ok(RegionalAdminMessage::PaymentProcessedAck { .. }) => {
                                             regional_admin_debug!("Unexpected PaymentProcessedAck while parsing PumpExpense");
@@ -214,6 +228,8 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
         let expense = msg.expense;
         let pump_address = msg.pump_address.clone();
         let pump_address_for_response = msg.pump_address;
+        let regional_admin_id = msg.regional_admin_id.clone();
+        let self_addr = ctx.address();
 
         // 1) Pedir CompanyHandler al registry
         async move {
@@ -222,48 +238,65 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                 .await
                 .unwrap_or(None);
 
-            (maybe_company_addr, expense, pump_address)
+            (
+                maybe_company_addr,
+                expense,
+                pump_address,
+                regional_admin_id,
+                self_addr,
+            )
         }
         .into_actor(self)
-        .then(|(maybe_company_addr, expense, pump_address), actor, ctx| {
-            if let Some(company_addr) = maybe_company_addr {
-                // 2) Forwardear gasto al CompanyHandler
-                async move {
-                    let result = company_addr
-                        .send(ProcessPumpExpense {
-                            pump_address: pump_address.clone(),
-                            expense: expense_copy,
-                        })
-                        .await
-                        .unwrap_or(false);
-                    (result, pump_address, expense)
-                }
-                .into_actor(actor)
-                .map(|(response, pump_address, expense), actor, ctx| {
-                    // 3) Enviar respuesta al RegionalAdmin
-                    actor.send_msg(
-                        ctx,
-                        MsgType::PaymentProcessed,
-                        &CompanyMessage::PaymentProcessed {
-                            pump_address,
-                            expense,
-                            accepted: response,
-                        },
-                    );
-                })
-                .spawn(ctx);
-            } else {
-                // Empresa no encontrada
-                let fail = CompanyMessage::PaymentProcessed {
-                    pump_address: pump_address_for_response,
-                    expense,
-                    accepted: false,
-                };
-                actor.send_msg(ctx, MsgType::PaymentProcessed, &fail);
-            }
+        .then(
+            |(maybe_company_addr, expense, pump_address, regional_admin_id, self_addr),
+             actor,
+             ctx| {
+                if let Some(company_addr) = maybe_company_addr {
+                    // Store this handler in the CompanyHandler for future responses
+                    company_addr.do_send(crate::company::StoreRegionalAdminHandler {
+                        regional_admin_id: regional_admin_id.clone(),
+                        handler: self_addr,
+                    });
 
-            async {}.into_actor(actor)
-        })
+                    // 2) Forwardear gasto al CompanyHandler
+                    async move {
+                        let result = company_addr
+                            .send(ProcessPumpExpense {
+                                pump_address: pump_address.clone(),
+                                expense: expense_copy,
+                                regional_admin_id: regional_admin_id.clone(),
+                            })
+                            .await
+                            .unwrap_or(false);
+                        (result, pump_address, expense)
+                    }
+                    .into_actor(actor)
+                    .map(|(response, pump_address, expense), actor, ctx| {
+                        // 3) Enviar respuesta al RegionalAdmin
+                        actor.send_msg(
+                            ctx,
+                            MsgType::PaymentProcessed,
+                            &CompanyMessage::PaymentProcessed {
+                                pump_address,
+                                expense,
+                                accepted: response,
+                            },
+                        );
+                    })
+                    .spawn(ctx);
+                } else {
+                    // Empresa no encontrada
+                    let fail = CompanyMessage::PaymentProcessed {
+                        pump_address: pump_address_for_response,
+                        expense,
+                        accepted: false,
+                    };
+                    actor.send_msg(ctx, MsgType::PaymentProcessed, &fail);
+                }
+
+                async {}.into_actor(actor)
+            },
+        )
         .spawn(ctx);
     }
 }
@@ -308,5 +341,27 @@ impl Handler<ForwardPaymentAck> for RegionalAdminHandler {
             },
         )
         .spawn(ctx);
+    }
+}
+
+impl Handler<SendPaymentProcessed> for RegionalAdminHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: SendPaymentProcessed, ctx: &mut Self::Context) {
+        regional_admin_debug!(
+            "[RegionalAdminHandler {}] Sending PaymentProcessed for pump '{}': accepted={}, total={}",
+            self.reg_admin_id,
+            msg.pump_address,
+            msg.accepted,
+            msg.expense.total
+        );
+
+        let payment_msg = CompanyMessage::PaymentProcessed {
+            pump_address: msg.pump_address,
+            expense: msg.expense,
+            accepted: msg.accepted,
+        };
+
+        self.send_msg(ctx, MsgType::PaymentProcessed, &payment_msg);
     }
 }
