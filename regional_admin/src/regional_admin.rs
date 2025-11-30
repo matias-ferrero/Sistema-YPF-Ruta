@@ -1,15 +1,29 @@
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, get_province_name};
-use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
+use common::message::{Expense, MsgType, RegionalAdminMessage};
+use common::tcp_protocol::TCPProtocol;
 use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_info};
 use log::debug;
 use std::collections::HashMap;
-use tokio::net::{TcpListener, TcpStream};
+use std::time::{SystemTime, UNIX_EPOCH};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
-use crate::connection_actor::{RegionalAdminConnectionActor, SendToClient};
-use crate::message::{
-    CompanyPaymentProcessed, PumpConnection, PumpExpense, StoreCompanyConnection,
-};
+use crate::connection_actor::RegionalAdminConnectionActor;
+use crate::message::*;
+
+#[derive(Clone, Debug)]
+pub enum PendingMessageType {
+    PaymentProcessed { expense: Expense, accepted: bool },
+    // TODO: Future message types
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingMessage {
+    pub msg_type: MsgType,
+    pub message: PendingMessageType,
+    pub timestamp: u64,
+}
 
 /*
  * RegionalAdmin Actor:
@@ -18,13 +32,16 @@ use crate::message::{
  *     - Maintains mappings:
  *       - pump_address -> ConnectionActor (for responses to pumps)
  *       - company_id -> ConnectionActor (for forwarding to companies)
+ *     - Buffers messages in-memory for disconnected pumps (indexed by pump_address and msg_type)
+ *     - NO DISK PERSISTENCE (WAL is Company's responsibility)
  */
 #[allow(dead_code)]
 pub struct RegionalAdmin {
     address: String,
     id: u32,
-    pump_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>,
-    company_connections: HashMap<u32, Addr<RegionalAdminConnectionActor>>,
+    pump_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>, // TODO: Pump connections must be leaders
+    company_connection: Option<Addr<RegionalAdminConnectionActor>>,
+    pending_messages: HashMap<String, Vec<PendingMessage>>,
 }
 
 impl RegionalAdmin {
@@ -40,7 +57,8 @@ impl RegionalAdmin {
             address,
             id: province_id,
             pump_connections: HashMap::new(),
-            company_connections: HashMap::new(),
+            company_connection: None,
+            pending_messages: HashMap::new(),
         }
     }
 
@@ -83,18 +101,59 @@ impl RegionalAdmin {
                             province_id,
                             peer_address
                         );
-                        let (reader, writer) = stream.into_split();
-                        let conn_actor = RegionalAdminConnectionActor::start(
-                            reader,
-                            writer,
-                            admin_addr.clone(),
-                            peer_address.to_string(),
-                        );
 
-                        admin_addr.do_send(PumpConnection {
-                            pump_address: peer_address.to_string(),
-                            connection: conn_actor,
-                        });
+                        let (read_half, write_half) = stream.into_split();
+                        let mut buf_reader = tokio::io::BufReader::new(read_half);
+                        let mut handshake = String::new();
+
+                        match buf_reader.read_line(&mut handshake).await {
+                            Ok(_) => {
+                                let pump_address = if let Some(addr) =
+                                    handshake.strip_prefix("PUMP ")
+                                {
+                                    addr.trim().to_string()
+                                } else {
+                                    crash_info!(
+                                        "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
+                                        province_name,
+                                        province_id,
+                                        peer_address,
+                                        handshake.trim()
+                                    );
+                                    continue;
+                                };
+
+                                fuel_info!(
+                                    "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {}",
+                                    province_name,
+                                    province_id,
+                                    pump_address
+                                );
+
+                                let reader = buf_reader.into_inner();
+                                let conn_actor = RegionalAdminConnectionActor::start(
+                                    reader,
+                                    write_half,
+                                    admin_addr.clone(),
+                                    pump_address.clone(),
+                                );
+
+                                admin_addr.do_send(PumpConnection {
+                                    pump_address,
+                                    connection: conn_actor,
+                                });
+                            }
+                            Err(e) => {
+                                crash_info!(
+                                    "❌ RegionalAdmin for {} (ID: {}) failed to read handshake from {}: {}",
+                                    province_name,
+                                    province_id,
+                                    peer_address,
+                                    e
+                                );
+                                continue;
+                            }
+                        }
                     }
                     Err(e) => {
                         crash_info!(
@@ -114,30 +173,28 @@ impl RegionalAdmin {
         let admin_addr = ctx.address();
         let province_id = self.id;
         let province_name = get_province_name(province_id).unwrap_or("Unknown");
-        let company_id = 0; // For now, connect to company 0 (main company leader)
-        let company_addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
 
+        let company_address = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
         election_info!(
             "RegionalAdmin for {} (ID: {}) connecting to Company Leader at {}",
             province_name,
             province_id,
-            company_addr
+            company_address
         );
 
         actix::spawn(async move {
-            match TcpStream::connect(&company_addr).await {
-                Ok(mut stream) => {
+            match TCPProtocol::new(&company_address).await {
+                Ok(company_leader_tcp_protocol) => {
                     leader_info!(
                         "RegionalAdmin for {} (ID: {}) connected to Company Leader at {}",
                         province_name,
                         province_id,
-                        company_addr
+                        company_address,
                     );
+                    let (reader, mut writer) = company_leader_tcp_protocol.into_split();
 
-                    // HANDSHAKE
-                    use tokio::io::AsyncWriteExt;
                     let handshake = format!("REGIONAL {}\n", province_id);
-                    if let Err(e) = stream.write_all(handshake.as_bytes()).await {
+                    if let Err(e) = writer.write_all(handshake.as_bytes()).await {
                         crash_info!(
                             "RegionalAdmin for {} (ID: {}) failed to send handshake to Company Leader: {}",
                             province_name,
@@ -146,7 +203,7 @@ impl RegionalAdmin {
                         );
                         return;
                     }
-                    if let Err(e) = stream.flush().await {
+                    if let Err(e) = writer.flush().await {
                         crash_info!(
                             "RegionalAdmin for {} (ID: {}) failed to flush handshake to Company Leader: {}",
                             province_name,
@@ -162,21 +219,14 @@ impl RegionalAdmin {
                         province_id
                     );
 
-                    let peer_address = match stream.peer_addr() {
-                        Ok(addr) => addr.to_string(),
-                        Err(_) => company_addr.clone(),
-                    };
-
-                    let (reader, writer) = stream.into_split();
                     let conn_actor = RegionalAdminConnectionActor::start(
                         reader,
                         writer,
                         admin_addr.clone(),
-                        peer_address,
+                        company_address.clone(),
                     );
 
                     admin_addr.do_send(StoreCompanyConnection {
-                        company_id,
                         connection: conn_actor,
                     });
                 }
@@ -185,12 +235,86 @@ impl RegionalAdmin {
                         "RegionalAdmin for {} (ID: {}) failed to connect to Company Leader at {}: {}",
                         province_name,
                         province_id,
-                        company_addr,
+                        company_address,
                         e
                     );
                 }
             }
         });
+    }
+
+    fn current_timestamp() -> u64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs()
+    }
+
+    fn retry_pending_deliveries(&mut self, _ctx: &mut Context<Self>) {
+        let pumps_with_pending: Vec<String> = self.pending_messages.keys().cloned().collect();
+
+        for pump_address in pumps_with_pending {
+            if let Some(pump_conn_actor) = self.pump_connections.get(&pump_address) {
+                if let Some(pending_msgs) = self.pending_messages.remove(&pump_address) {
+                    fuel_info!(
+                        "📤 RegionalAdmin {} delivering {} buffered messages to reconnected pump '{}'",
+                        self.id,
+                        pending_msgs.len(),
+                        pump_address
+                    );
+
+                    for pending_msg in pending_msgs {
+                        match pending_msg.message {
+                            PendingMessageType::PaymentProcessed { expense, accepted } => {
+                                pump_conn_actor.do_send(SendPaymentProcessedToPump {
+                                    pump_address: pump_address.clone(),
+                                    expense,
+                                    accepted,
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn buffer_msg(&mut self, address: &str, pending_msg: PendingMessage) {
+        self.pending_messages
+            .entry(address.to_string())
+            .or_insert_with(Vec::new)
+            .push(pending_msg);
+
+        fuel_debug!(
+            "📦 RegionalAdmin {} buffered message for address '{}' (total buffered: {})",
+            self.id,
+            address,
+            self.pending_messages.get(address).map_or(0, |v| v.len())
+        );
+    }
+
+    fn send_ack_to_company(&self, pump_address: &str, expense: &Expense, msg_type: MsgType) {
+        if let Some(company_conn_actor) = &self.company_connection {
+            match msg_type {
+                MsgType::PaymentProcessed => {
+                    let ack_msg = RegionalAdminMessage::PaymentProcessedAck {
+                        pump_address: pump_address.to_string(),
+                        expense: expense.clone(),
+                    };
+                    company_conn_actor
+                        .do_send(SendToClient::new(MsgType::PaymentProcessedAck, ack_msg));
+                    fuel_debug!(
+                        "✅ RegionalAdmin {} sent ACK to Company for pump '{}' expense ${}",
+                        self.id,
+                        pump_address,
+                        expense.total
+                    );
+                }
+                _ => {
+                    fuel_debug!("No ACK needed for msg_type {:?}", msg_type);
+                }
+            }
+        }
     }
 }
 
@@ -206,6 +330,9 @@ impl Actor for RegionalAdmin {
         );
         self.connect_to_company_leader(ctx);
         self.start_pump_listener(ctx);
+        ctx.run_interval(std::time::Duration::from_secs(5), |act, ctx| {
+            act.retry_pending_deliveries(ctx);
+        });
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
@@ -228,13 +355,34 @@ impl Handler<PumpConnection> for RegionalAdmin {
             msg.pump_address
         );
         self.pump_connections
-            .insert(msg.pump_address.clone(), msg.connection);
+            .insert(msg.pump_address.clone(), msg.connection.clone());
 
         election_debug!(
             "RegionalAdmin {} now has {} pump connections",
             self.id,
             self.pump_connections.len()
         );
+
+        if let Some(pending_msgs) = self.pending_messages.remove(&msg.pump_address) {
+            fuel_info!(
+                "📤 RegionalAdmin {} delivering {} buffered messages to reconnected pump '{}'",
+                self.id,
+                pending_msgs.len(),
+                msg.pump_address
+            );
+
+            for pending_msg in pending_msgs {
+                match pending_msg.message {
+                    PendingMessageType::PaymentProcessed { expense, accepted } => {
+                        msg.connection.do_send(SendPaymentProcessedToPump {
+                            pump_address: msg.pump_address.clone(),
+                            expense,
+                            accepted,
+                        });
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -242,19 +390,8 @@ impl Handler<StoreCompanyConnection> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: StoreCompanyConnection, _ctx: &mut Self::Context) -> Self::Result {
-        leader_info!(
-            "🏢 RegionalAdmin {} storing connection for company_id: {}",
-            self.id,
-            msg.company_id
-        );
-        self.company_connections
-            .insert(msg.company_id, msg.connection);
-
-        election_debug!(
-            "RegionalAdmin {} now has {} company connections",
-            self.id,
-            self.company_connections.len()
-        );
+        leader_info!("🏢 Storing connection to Company Leader");
+        self.company_connection = Some(msg.connection);
     }
 }
 
@@ -272,34 +409,24 @@ impl Handler<PumpExpense> for RegionalAdmin {
             msg.expense.date
         );
 
-        let company_id = msg.expense.company_id;
-        if let Some(company_conn) = self.company_connections.get(&company_id) {
+        if let Some(company_conn_actor) = &self.company_connection {
             let regional_msg = RegionalAdminMessage::PumpExpense {
                 pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
             };
 
-            company_conn.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
+            company_conn_actor.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
 
             fuel_debug!(
-                "✅ RegionalAdmin {} forwarded expense from pump '{}' to company {}",
+                "✅ RegionalAdmin {} forwarded expense from pump '{}' to Company Leader",
                 self.id,
-                msg.pump_address,
-                company_id
+                msg.pump_address
             );
         } else {
             crash_info!(
-                "❌ RegionalAdmin {} no connection found for company_id {}, cannot forward expense from pump '{}'",
+                "❌ RegionalAdmin {} no connection found for Company Leader, cannot forward expense from pump '{}'",
                 self.id,
-                company_id,
                 msg.pump_address
-            );
-
-            // Log available connections for debugging
-            election_debug!(
-                "RegionalAdmin {} available company connections: {:?}",
-                self.id,
-                self.company_connections.keys().collect::<Vec<_>>()
             );
         }
     }
@@ -313,7 +440,7 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
             fuel_info!(
                 "✅ RegionalAdmin {} payment ACCEPTED for pump '{}': company_id={}, card_id={}, total=${}",
                 self.id,
-                msg.gas_pump_address,
+                msg.pump_address,
                 msg.expense.company_id,
                 msg.expense.card_id,
                 msg.expense.total
@@ -322,40 +449,124 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
             crash_info!(
                 "❌ RegionalAdmin {} payment REJECTED for pump '{}': company_id={}, card_id={}, total=${}",
                 self.id,
-                msg.gas_pump_address,
+                msg.pump_address,
                 msg.expense.company_id,
                 msg.expense.card_id,
                 msg.expense.total
             );
         }
 
-        if let Some(conn_addr) = self.pump_connections.get(&msg.gas_pump_address) {
-            let response = CompanyMessage::PaymentProcessed {
-                pump_address: msg.gas_pump_address.clone(),
+        if let Some(pump_conn_actor) = self.pump_connections.get(&msg.pump_address) {
+            fuel_debug!(
+                "📤 RegionalAdmin {} sending PaymentProcessed to connected pump '{}'",
+                self.id,
+                msg.pump_address
+            );
+            pump_conn_actor.do_send(SendPaymentProcessedToPump {
+                pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
                 accepted: msg.accepted,
+            });
+        } else {
+            fuel_info!(
+                "⚠️ RegionalAdmin {} pump '{}' not in connections - buffering PaymentProcessed (waiting for pump to send next expense)",
+                self.id,
+                msg.pump_address
+            );
+
+            // Check if this message is already buffered to prevent duplicates
+            let already_buffered = self.pending_messages
+                .get(&msg.pump_address)
+                .map(|msgs| {
+                    msgs.iter().any(|pm| {
+                        matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
+                            if expense.card_id == msg.expense.card_id
+                            && expense.total == msg.expense.total
+                            && expense.date == msg.expense.date
+                            && *accepted == msg.accepted)
+                    })
+                })
+                .unwrap_or(false);
+
+            if !already_buffered {
+                let pending_msg = PendingMessage {
+                    msg_type: MsgType::PaymentProcessed,
+                    message: PendingMessageType::PaymentProcessed {
+                        expense: msg.expense.clone(),
+                        accepted: msg.accepted,
+                    },
+                    timestamp: Self::current_timestamp(),
+                };
+
+                self.buffer_msg(&msg.pump_address, pending_msg);
+            }
+        }
+    }
+}
+
+impl Handler<SendToPumpSuccess> for RegionalAdmin {
+    type Result = ();
+
+    fn handle(&mut self, msg: SendToPumpSuccess, _ctx: &mut Self::Context) -> Self::Result {
+        fuel_debug!(
+            "📤 RegionalAdmin {} confirmed successful delivery to pump '{}' for PaymentProcessed message",
+            self.id,
+            msg.pump_address
+        );
+        self.send_ack_to_company(&msg.pump_address, &msg.expense, MsgType::PaymentProcessed);
+    }
+}
+
+impl Handler<SendToPumpFailed> for RegionalAdmin {
+    type Result = ();
+
+    fn handle(&mut self, msg: SendToPumpFailed, _ctx: &mut Self::Context) -> Self::Result {
+        crash_info!(
+            "❌ RegionalAdmin {} send FAILED for pump '{}', msg_type {:?} - connection broken",
+            self.id,
+            msg.pump_address,
+            msg.msg_type
+        );
+
+        if self.pump_connections.remove(&msg.pump_address).is_some() {
+            fuel_info!(
+                "🔌 RegionalAdmin {} removed BROKEN connection for pump '{}'",
+                self.id,
+                msg.pump_address
+            );
+        }
+
+        // Check if this message is already buffered to prevent duplicates
+        let already_buffered = self
+            .pending_messages
+            .get(&msg.pump_address)
+            .map(|msgs| {
+                msgs.iter().any(|pm| {
+                    matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
+                        if expense.card_id == msg.expense.card_id
+                        && expense.total == msg.expense.total
+                        && expense.date == msg.expense.date
+                        && *accepted == msg.accepted)
+                })
+            })
+            .unwrap_or(false);
+
+        if !already_buffered {
+            fuel_info!(
+                "📦 RegionalAdmin {} buffering failed message for pump '{}' (will retry when pump reconnects)",
+                self.id,
+                msg.pump_address
+            );
+            let pending_msg = PendingMessage {
+                msg_type: msg.msg_type,
+                message: PendingMessageType::PaymentProcessed {
+                    expense: msg.expense.clone(),
+                    accepted: msg.accepted,
+                },
+                timestamp: Self::current_timestamp(),
             };
 
-            conn_addr.do_send(SendToClient::new(MsgType::PaymentProcessed, response));
-
-            fuel_debug!(
-                "📤 RegionalAdmin {} sent payment confirmation to pump '{}'",
-                self.id,
-                msg.gas_pump_address
-            );
-        } else {
-            crash_info!(
-                "❌ RegionalAdmin {} no connection found for pump '{}' to send payment confirmation",
-                self.id,
-                msg.gas_pump_address
-            );
-
-            // Log available pump connections for debugging
-            election_debug!(
-                "RegionalAdmin {} available pump connections: {:?}",
-                self.id,
-                self.pump_connections.keys().collect::<Vec<_>>()
-            );
+            self.buffer_msg(&msg.pump_address, pending_msg);
         }
     }
 }

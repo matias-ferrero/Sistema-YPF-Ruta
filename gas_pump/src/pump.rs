@@ -1,8 +1,9 @@
 use crate::message::PumpMessage;
 use crate::message::SendToRegionalAdmin;
 use crate::message::{
-    ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, GetLeaderInfo, SetLeader,
-    StoreRegionalAdminConnection, TcpFuelRequest, TryNextRegionalAdmin, UpdatePumps,
+    ConnectToRegionalAdmin, Coordinator, Election, ExpenseConfirmed, ExpenseWithOrigin,
+    GetLeaderInfo, PaymentProcessedResponse, SetLeader, StoreRegionalAdminConnection,
+    TcpFuelRequest, TryNextRegionalAdmin, UpdatePumps,
 };
 
 use actix::{Actor, Addr, Context, Handler, ResponseFuture};
@@ -30,9 +31,11 @@ use rustls::{Certificate, PrivateKey};
 use actix::AsyncContext;
 use std::collections::{HashMap, VecDeque};
 use std::time::{Duration, Instant};
+use tokio::io::AsyncWriteExt;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::net::{TcpListener, UdpSocket};
 use tokio::sync::mpsc as tokio_mpsc;
+use tokio_util::sync::CancellationToken;
 
 #[allow(dead_code)]
 pub struct Pump {
@@ -55,6 +58,8 @@ pub struct Pump {
     pub current_regional_admin_index: usize,
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
     pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
+    pub card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
+    pub card_pump_mapping: HashMap<u32, String>, // card_id -> pump_address that has the card connection
 }
 
 impl Actor for Pump {
@@ -88,6 +93,8 @@ impl Pump {
             current_regional_admin_index: 0,
             regional_admin_connection: None,
             pending_card_results: HashMap::new(),
+            card_response_channels: HashMap::new(),
+            card_pump_mapping: HashMap::new(),
         }
     }
 
@@ -298,6 +305,8 @@ impl Pump {
             addr: actor_addr.clone(),
         });
 
+        actor_addr.do_send(crate::message::ConnectToRegionalAdmin);
+
         actor_addr
     }
 
@@ -494,25 +503,87 @@ impl Pump {
             }
         };
 
-        //TODO SACAR ES POR TEST
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        // If the expense was successfully sent to the leader, keep connection open
+        // and wait for PaymentProcessedResponse
+        if ack {
+            fuel_info!(
+                "Expense sent to leader for card {} - keeping connection open to wait for payment confirmation",
+                req_data.card_id
+            );
 
-        if let Err(e) = Self::send_fuel_complete(writer, ack).await {
-            error!("failed to reply to card {}: {}", peer_addr, e);
+            // Create a channel to receive the payment response
+            let (tx, rx) = tokio::sync::oneshot::channel();
 
-            // If we failed to send the response, store it as pending for this card
-            if ack {
-                let pending_response = GasPumpYPFMessage::FuelComplete { success: ack };
-                let _ = pump_addr
-                    .send(StorePendingCardResult {
-                        card_id: req_data.card_id,
-                        card_address: card_addr,
-                        result: pending_response,
-                    })
-                    .await;
-                fuel_info!(
-                    "Stored pending result for card {} due to send failure",
-                    req_data.card_id
+            // Store the channel sender so PaymentProcessedResponse can notify us
+            let _ = pump_addr
+                .send(StoreCardResponseChannel {
+                    card_id: req_data.card_id,
+                    sender: tx,
+                })
+                .await;
+
+            // Wait for the payment response with a timeout (e.g., 30 seconds)
+            match tokio::time::timeout(Duration::from_secs(30), rx).await {
+                Ok(Ok(payment_accepted)) => {
+                    fuel_info!(
+                        "Received payment confirmation for card {}: {}",
+                        req_data.card_id,
+                        payment_accepted
+                    );
+
+                    if let Err(e) = Self::send_fuel_complete(writer, payment_accepted).await {
+                        error!(
+                            "Failed to send FuelComplete to card {}: {}",
+                            req_data.card_id, e
+                        );
+
+                        let pending_response = GasPumpYPFMessage::FuelComplete {
+                            success: payment_accepted,
+                        };
+                        let _ = pump_addr
+                            .send(StorePendingCardResult {
+                                card_id: req_data.card_id,
+                                card_address: card_addr.clone(),
+                                result: pending_response,
+                            })
+                            .await;
+                        fuel_info!(
+                            "Stored pending result for card {} due to send failure",
+                            req_data.card_id
+                        );
+                    } else {
+                        fuel_info!(
+                            "✅ Successfully sent FuelComplete to card {}",
+                            req_data.card_id
+                        );
+                    }
+                }
+                Ok(Err(_)) => {
+                    error!(
+                        "Payment response channel closed for card {}",
+                        req_data.card_id
+                    );
+                    let _ = Self::send_fuel_complete(writer, false).await;
+                }
+                Err(_) => {
+                    error!(
+                        "Timeout waiting for payment response for card {}",
+                        req_data.card_id
+                    );
+                    let _ = Self::send_fuel_complete(writer, false).await;
+                }
+            }
+        } else {
+            // If we couldn't send to leader, immediately send failure
+            fuel_info!(
+                "Failed to send expense to leader for card {} - sending immediate failure",
+                req_data.card_id
+            );
+
+            if let Err(e) = Self::send_fuel_complete(writer, false).await {
+                error!(
+                    "failed to send failure response to card {}: {}",
+                    peer_addr, e
                 );
             }
         }
@@ -550,7 +621,7 @@ impl Pump {
 
     pub async fn process_fuel_request(
         request: FuelRequestData,
-        _card_address: String,
+        originating_pump_address: String,
         leader: Option<Addr<Pump>>,
         leader_port: Option<u32>,
         election: Option<&LeaderElection>,
@@ -570,7 +641,14 @@ impl Pump {
         if let Some(leader_addr) = leader {
             fuel_info!(" Sending expense to leader: {}", leader_port.unwrap_or(0));
 
-            match leader_addr.send(expense).await {
+            // Send ExpenseWithOrigin instead of plain Expense
+            match leader_addr
+                .send(crate::message::ExpenseWithOrigin {
+                    expense: expense.clone(),
+                    originating_pump: originating_pump_address,
+                })
+                .await
+            {
                 Ok(_) => {
                     fuel_info!(" Expense sent successfully to leader");
                     Ok(true)
@@ -597,7 +675,8 @@ impl Pump {
         peer_addr: &str,
         service_station_address: Option<Addr<Pump>>,
     ) -> Result<(), String> {
-        if let Ok(Some((req, card_addr_str))) = Self::receive_fuelrequest(buffer, peer_addr).await {
+        if let Ok(Some((req, _card_addr_str))) = Self::receive_fuelrequest(buffer, peer_addr).await
+        {
             let proto = FuelRequestData {
                 company_id: req.company_id,
                 card_id: req.card_id,
@@ -607,7 +686,7 @@ impl Pump {
             let leader_opt = service_station_address;
             match Self::process_fuel_request(
                 proto,
-                card_addr_str,
+                self.address.clone(),
                 leader_opt,
                 self.leader_port,
                 self.election.as_ref(),
@@ -807,16 +886,39 @@ impl Pump {
             )
             .await
             {
-                Ok(Ok(stream)) => {
+                Ok(Ok(mut stream)) => {
                     regional_admin_info!(
                         "✅ Pump {} SUCCESSFULLY CONNECTED to Regional Admin for {}",
                         my_address,
                         province_info
                     );
 
+                    let handshake = format!("PUMP {}\n", my_address);
+                    if let Err(e) = stream.write_all(handshake.as_bytes()).await {
+                        regional_admin_error!(
+                            "❌ Pump {} failed to send handshake to Regional Admin: {}",
+                            my_address,
+                            e
+                        );
+                        return;
+                    }
+                    if let Err(e) = stream.flush().await {
+                        regional_admin_error!(
+                            "❌ Pump {} failed to flush handshake to Regional Admin: {}",
+                            my_address,
+                            e
+                        );
+                        return;
+                    }
+
                     let (reader, writer) = stream.into_split();
                     let conn_actor = PumpRegionalAdminConnection::create(|_ctx| {
-                        PumpRegionalAdminConnection::new(reader, writer, pump_addr_for_connection)
+                        let mut conn =
+                            PumpRegionalAdminConnection::new(writer, pump_addr_for_connection);
+                        let cancel_token = CancellationToken::new();
+                        conn.reader_task_cancel_token = Some(cancel_token.clone());
+                        conn.spawn_reader_task(reader, cancel_token);
+                        conn
                     });
 
                     pump_addr.do_send(StoreRegionalAdminConnection {
@@ -1372,10 +1474,11 @@ impl Handler<TcpFuelRequest> for Pump {
         }
 
         let req = msg.request;
-        let card_addr = msg.card_address.clone();
+        let _card_addr = msg.card_address.clone();
         let leader_addr = self.leader_addr.clone();
         let leader_port = self.leader_port;
         let addr_pumps = self.addr_pumps.clone();
+        let my_address = self.address.clone();
         let my_port = self
             .address
             .rsplit(':')
@@ -1387,7 +1490,7 @@ impl Handler<TcpFuelRequest> for Pump {
         Box::pin(async move {
             match Pump::process_fuel_request(
                 req,
-                card_addr,
+                my_address,
                 leader_addr,
                 leader_port,
                 election.as_ref(),
@@ -1636,7 +1739,6 @@ impl Handler<Expense> for Pump {
         );
 
         self.mailbox_expenses_lider.push_back(msg.clone());
-        self.connect_to_regional_admin();
 
         // Clone data for async block
         let regional_admin_connection = self.regional_admin_connection.clone();
@@ -1670,26 +1772,16 @@ impl Handler<Expense> for Pump {
                 );
 
                 match regional_conn.send(send_msg).await {
-                    Ok(payment_accepted) => {
+                    Ok(_) => {
                         regional_admin_info!(
-                            "Regional Admin expense response: accepted={} for ${}",
-                            payment_accepted,
+                            "Successfully sent expense to Regional Admin: ${}",
                             expense.total
                         );
-
-                        // Send confirmation to originating pump
-                        if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
-                            let confirmation = ExpenseConfirmed {
-                                pump_id: my_id,
-                                state: payment_accepted,
-                            };
-                            pump_addr.do_send(confirmation);
-                        }
-
-                        payment_accepted
+                        // Response will come asynchronously via PaymentProcessedResponse
+                        true
                     }
                     Err(e) => {
-                        regional_admin_error!("Failed to get response from Regional Admin: {}", e);
+                        regional_admin_error!("Failed to send to Regional Admin: {}", e);
                         regional_admin_info!("Triggering failover to next Regional Admin");
 
                         // Trigger failover to next Regional Admin
@@ -1724,6 +1816,10 @@ impl Handler<Expense> for Pump {
                     pump_address
                 );
 
+                if let Some(self_addr) = self_addr {
+                    self_addr.do_send(crate::message::ConnectToRegionalAdmin);
+                }
+
                 // Send failure to originating pump when no connection
                 if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
                     let confirmation = ExpenseConfirmed {
@@ -1738,6 +1834,28 @@ impl Handler<Expense> for Pump {
         })
     }
 }
+
+// Handler for ExpenseWithOrigin (from non-leader pumps to leader)
+impl Handler<ExpenseWithOrigin> for Pump {
+    type Result = ResponseFuture<bool>;
+
+    fn handle(&mut self, msg: ExpenseWithOrigin, _ctx: &mut Self::Context) -> Self::Result {
+        fuel_info!(
+            "Leader pump received ExpenseWithOrigin from pump {}: card_id={}, total=${}",
+            msg.originating_pump,
+            msg.expense.card_id,
+            msg.expense.total
+        );
+
+        // Track which pump has the card connection for this card_id
+        self.card_pump_mapping
+            .insert(msg.expense.card_id, msg.originating_pump);
+
+        // Forward to the regular Expense handler
+        self.handle(msg.expense, _ctx)
+    }
+}
+
 /// Types of operations that can crash
 #[derive(Debug, Clone, Copy)]
 enum CrashableOperation {
@@ -1840,7 +1958,7 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
 }
 
 impl Handler<SendToRegionalAdmin> for Pump {
-    type Result = bool;
+    type Result = ();
 
     fn handle(&mut self, msg: SendToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
         if let Some(regional_connection) = &self.regional_admin_connection {
@@ -1849,11 +1967,9 @@ impl Handler<SendToRegionalAdmin> for Pump {
                 content: msg.content,
             });
             fuel_info!("Message forwarded to Regional Admin connection");
-            true
         } else {
             error!("No Regional Admin connection available");
             self.connect_to_regional_admin();
-            false
         }
     }
 }
@@ -1862,173 +1978,142 @@ impl Handler<SendToRegionalAdmin> for Pump {
 
 pub struct PumpRegionalAdminConnection {
     writer: Option<OwnedWriteHalf>,
-    reader: Option<OwnedReadHalf>,
-    pump_addr: Option<Addr<Pump>>,
+    pump_addr: Addr<Pump>,
+    reader_task_cancel_token: Option<CancellationToken>,
 }
 
 impl PumpRegionalAdminConnection {
-    pub fn new(reader: OwnedReadHalf, writer: OwnedWriteHalf, pump_addr: Addr<Pump>) -> Self {
+    pub fn new(writer: OwnedWriteHalf, pump_addr: Addr<Pump>) -> Self {
         Self {
             writer: Some(writer),
-            reader: Some(reader),
-            pump_addr: Some(pump_addr),
+            pump_addr,
+            reader_task_cancel_token: None,
         }
+    }
+
+    fn spawn_reader_task(&mut self, mut reader: OwnedReadHalf, cancel_token: CancellationToken) {
+        let pump_addr_clone = self.pump_addr.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = cancel_token.cancelled() => {
+                        regional_admin_info!("🔌 Regional Admin reader task cancelled gracefully");
+                        break;
+                    }
+
+                    msg_type_result = TCPProtocol::receive_msg_type_from_reader(&mut reader) => {
+                        match msg_type_result {
+                            Ok(MsgType::PaymentProcessed) => {
+                                match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(&mut reader).await {
+                                    Ok(common::message::CompanyMessage::PaymentProcessed { accepted, expense, .. }) => {
+                                        regional_admin_info!(
+                                            "✅ Pump received PaymentProcessed from Regional Admin: accepted={}, total=${}",
+                                            accepted,
+                                            expense.total
+                                        );
+                                        pump_addr_clone.do_send(PaymentProcessedResponse { accepted, expense });
+                                    }
+                                    Err(e) => {
+                                        regional_admin_error!(
+                                            "❌ Failed to parse PaymentProcessed message: {}",
+                                            e
+                                        );
+                                        pump_addr_clone.do_send(TriggerRegionalAdminFailover);
+                                        break;
+                                    }
+                                }
+                            }
+                            Ok(other_type) => {
+                                regional_admin_error!(
+                                    "❌ Unexpected message type from Regional Admin: {:?}",
+                                    other_type
+                                );
+                            }
+                            Err(e) => {
+                                regional_admin_error!("❌ Connection to Regional Admin closed: {}", e);
+                                pump_addr_clone.do_send(TriggerRegionalAdminFailover);
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            regional_admin_info!("🔌 Regional Admin reader task terminated");
+        });
     }
 }
 
 impl Actor for PumpRegionalAdminConnection {
     type Context = Context<Self>;
+
+    fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
+        if let Some(token) = &self.reader_task_cancel_token {
+            token.cancel();
+            regional_admin_info!("Cancelling PumpRegionalAdminConnection reader task...");
+        }
+        actix::Running::Stop
+    }
+
+    fn stopped(&mut self, _ctx: &mut Self::Context) {
+        regional_admin_info!("PumpRegionalAdminConnection actor stopped");
+    }
 }
 
 impl Handler<crate::message::SendToRegionalAdmin> for PumpRegionalAdminConnection {
-    type Result = ResponseFuture<bool>;
+    type Result = ResponseFuture<()>;
 
     fn handle(
         &mut self,
         msg: crate::message::SendToRegionalAdmin,
         _ctx: &mut Self::Context,
     ) -> Self::Result {
-        let mut writer = self.writer.take();
-        let mut reader = self.reader.take();
-        let pump_addr = self.pump_addr.clone();
+        if let Some(mut writer) = self.writer.take() {
+            let msg_type = msg.msg_type;
+            let pump_addr = self.pump_addr.clone();
+            let self_addr = _ctx.address();
 
-        Box::pin(async move {
-            // Send the message
-            if let Some(ref mut w) = writer {
+            Box::pin(async move {
                 regional_admin_info!(
                     "📤 Sending expense message to Regional Admin: {:?}",
-                    msg.msg_type
+                    msg_type
                 );
                 let send_result =
-                    TCPProtocol::send_with_writer(w, msg.msg_type, &msg.content).await;
+                    TCPProtocol::send_with_writer(&mut writer, msg_type.clone(), &msg.content)
+                        .await;
+
                 if let Err(e) = send_result {
                     regional_admin_error!("❌ Failed to send expense to Regional Admin: {}", e);
                     regional_admin_info!(
                         "🔄 Regional Admin communication failure detected - triggering failover"
                     );
-
-                    // Trigger failover on the pump
-                    if let Some(pump) = pump_addr {
-                        pump.do_send(TriggerRegionalAdminFailover);
-                    }
-                    return false;
+                    pump_addr.do_send(TriggerRegionalAdminFailover);
+                } else {
+                    // Restore writer via a message to self
+                    self_addr.do_send(RestoreWriter { writer });
                 }
-            }
+            })
+        } else {
+            regional_admin_error!("❌ No TCP writer available for Regional Admin");
+            self.pump_addr.do_send(TriggerRegionalAdminFailover);
+            Box::pin(async {})
+        }
+    }
+}
 
-            // Wait for response with timeout
-            if let Some(ref mut r) = reader {
-                match tokio::time::timeout(
-                    Duration::from_secs(10),
-                    TCPProtocol::receive_msg_type_from_reader(r),
-                )
-                .await
-                {
-                    Ok(Ok(MsgType::PaymentProcessed)) => {
-                        match tokio::time::timeout(
-                            Duration::from_secs(5),
-                            TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(
-                                r,
-                            ),
-                        )
-                        .await
-                        {
-                            Ok(Ok(common::message::CompanyMessage::PaymentProcessed {
-                                accepted,
-                                ..
-                            })) => {
-                                regional_admin_info!(
-                                    "✅ Regional Admin responded: payment accepted={}",
-                                    accepted
-                                );
-                                accepted
-                            }
-                            Ok(Err(e)) => {
-                                regional_admin_error!(
-                                    "❌ Failed to parse Regional Admin payment response: {}",
-                                    e
-                                );
-                                regional_admin_info!(
-                                    "🔄 Invalid response from Regional Admin - triggering failover"
-                                );
+// Helper message to restore writer
+struct RestoreWriter {
+    writer: OwnedWriteHalf,
+}
 
-                                // Trigger failover on the pump
-                                if let Some(pump) = pump_addr {
-                                    pump.do_send(TriggerRegionalAdminFailover);
-                                }
-                                false
-                            }
-                            Err(_) => {
-                                regional_admin_error!(
-                                    "⏰ TIMEOUT waiting for Regional Admin payment response - no response within 5 seconds"
-                                );
-                                regional_admin_info!(
-                                    "🔄 Regional Admin response timeout - triggering failover to backup admin"
-                                );
+impl actix::Message for RestoreWriter {
+    type Result = ();
+}
 
-                                // Trigger failover on the pump
-                                if let Some(pump) = pump_addr {
-                                    pump.do_send(TriggerRegionalAdminFailover);
-                                }
-                                false
-                            }
-                        }
-                    }
-                    Ok(Ok(other_type)) => {
-                        regional_admin_error!(
-                            "❌ Unexpected message type from Regional Admin: {:?}",
-                            other_type
-                        );
-                        regional_admin_info!(
-                            "🔄 Unexpected response from Regional Admin - triggering failover"
-                        );
+impl Handler<RestoreWriter> for PumpRegionalAdminConnection {
+    type Result = ();
 
-                        // Trigger failover on the pump
-                        if let Some(pump) = pump_addr {
-                            pump.do_send(TriggerRegionalAdminFailover);
-                        }
-                        false
-                    }
-                    Ok(Err(e)) => {
-                        regional_admin_error!(
-                            "❌ Failed to read response from Regional Admin: {}",
-                            e
-                        );
-                        regional_admin_info!(
-                            "🔄 Regional Admin read failure - triggering failover"
-                        );
-
-                        // Trigger failover on the pump
-                        if let Some(pump) = pump_addr {
-                            pump.do_send(TriggerRegionalAdminFailover);
-                        }
-                        false
-                    }
-                    Err(_) => {
-                        regional_admin_error!(
-                            "⏰ TIMEOUT waiting for Regional Admin response - no response within 10 seconds"
-                        );
-                        regional_admin_info!(
-                            "🔄 Regional Admin completely unresponsive - triggering failover to next backup admin"
-                        );
-
-                        // Trigger failover on the pump
-                        if let Some(pump) = pump_addr {
-                            pump.do_send(TriggerRegionalAdminFailover);
-                        }
-                        false
-                    }
-                }
-            } else {
-                regional_admin_error!("❌ No TCP reader available for Regional Admin response");
-                regional_admin_info!("🔄 Regional Admin connection broken - triggering failover");
-
-                // Trigger failover on the pump
-                if let Some(pump) = pump_addr {
-                    pump.do_send(TriggerRegionalAdminFailover);
-                }
-                false
-            }
-        })
+    fn handle(&mut self, msg: RestoreWriter, _ctx: &mut Self::Context) -> Self::Result {
+        self.writer = Some(msg.writer);
     }
 }
 
@@ -2072,6 +2157,86 @@ impl Handler<TriggerRegionalAdminFailover> for Pump {
     }
 }
 
+impl Handler<crate::message::PaymentProcessedResponse> for Pump {
+    type Result = ();
+
+    fn handle(
+        &mut self,
+        msg: crate::message::PaymentProcessedResponse,
+        _ctx: &mut Self::Context,
+    ) -> Self::Result {
+        regional_admin_info!(
+            "✅ Pump received PaymentProcessed response: accepted={}, total=${}, card_id={}",
+            msg.accepted,
+            msg.expense.total,
+            msg.expense.card_id
+        );
+
+        // Check if this pump has the card connection
+        if let Some(sender) = self.card_response_channels.remove(&msg.expense.card_id) {
+            fuel_info!(
+                "Sending payment result to waiting card {}: success={}",
+                msg.expense.card_id,
+                msg.accepted
+            );
+
+            // Send the result through the channel
+            if sender.send(msg.accepted).is_err() {
+                error!(
+                    "Failed to send payment result to card {} - channel closed, storing as pending",
+                    msg.expense.card_id
+                );
+
+                let pending_response = GasPumpYPFMessage::FuelComplete {
+                    success: msg.accepted,
+                };
+                self.pending_card_results
+                    .insert(msg.expense.card_id, (pending_response, String::new()));
+                fuel_info!(
+                    "Stored pending result for card {} after channel closure",
+                    msg.expense.card_id
+                );
+            }
+        } else if let Some(pump_address) = self.card_pump_mapping.remove(&msg.expense.card_id) {
+            // This is the leader - forward to the pump that has the card connection
+            regional_admin_info!(
+                "Leader forwarding PaymentProcessed to pump {} that has card {} connection",
+                pump_address,
+                msg.expense.card_id
+            );
+
+            // Extract port from address like "127.0.0.1:9001" -> 9001
+            if let Some(port_str) = pump_address.rsplit(':').next() {
+                if let Ok(port) = port_str.parse::<u32>() {
+                    if let Some(pump_addr) = self.addr_pumps.get(&port) {
+                        pump_addr.do_send(msg.clone());
+                    } else {
+                        regional_admin_error!(
+                            "Failed to find pump with port {} to forward PaymentProcessed",
+                            port
+                        );
+                    }
+                }
+            }
+        } else {
+            regional_admin_info!(
+                "⚠️ No waiting channel or pump mapping found for card_id {} - card may have timed out or disconnected, storing as pending",
+                msg.expense.card_id
+            );
+
+            let pending_response = GasPumpYPFMessage::FuelComplete {
+                success: msg.accepted,
+            };
+            self.pending_card_results
+                .insert(msg.expense.card_id, (pending_response, String::new()));
+            fuel_info!(
+                "Stored pending result for card {} - will be delivered on reconnection",
+                msg.expense.card_id
+            );
+        }
+    }
+}
+
 impl Handler<GetPendingCardResult> for Pump {
     type Result = Option<GasPumpYPFMessage>;
 
@@ -2096,6 +2261,25 @@ impl Handler<StorePendingCardResult> for Pump {
     fn handle(&mut self, msg: StorePendingCardResult, _ctx: &mut Self::Context) -> Self::Result {
         self.pending_card_results
             .insert(msg.card_id, (msg.result, msg.card_address));
+    }
+}
+
+// Message for storing card response channel
+pub struct StoreCardResponseChannel {
+    pub card_id: u32,
+    pub sender: tokio::sync::oneshot::Sender<bool>,
+}
+
+impl actix::Message for StoreCardResponseChannel {
+    type Result = ();
+}
+
+impl Handler<StoreCardResponseChannel> for Pump {
+    type Result = ();
+
+    fn handle(&mut self, msg: StoreCardResponseChannel, _ctx: &mut Self::Context) -> Self::Result {
+        fuel_debug!("Storing response channel for card {}", msg.card_id);
+        self.card_response_channels.insert(msg.card_id, msg.sender);
     }
 }
 

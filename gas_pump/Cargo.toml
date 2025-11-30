@@ -11,6 +11,7 @@ actix = "0.13.5"
 actix-rt = "2.11.0"
 tokio = "1.48.0"
 tokio-macros = "1"
+tokio-util = "0.7"
 common = { path = "../common" }
 regional_admin = { path = "../regional_admin" }
 serde = { version = "1.0", features = ["derive"] }

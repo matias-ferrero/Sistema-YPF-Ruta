@@ -14,6 +14,7 @@ pub enum MsgType {
     PumpExpense = 4,
     PaymentProcessed = 5,
     CardReconnect = 6,
+    PaymentProcessedAck = 7,
     AskTotalBalance = 10,
     ChargeBalance = 11,
     RegisterNewCard = 12,
@@ -35,6 +36,7 @@ impl MsgType {
             4 => Ok(MsgType::PumpExpense),
             5 => Ok(MsgType::PaymentProcessed),
             6 => Ok(MsgType::CardReconnect),
+            7 => Ok(MsgType::PaymentProcessedAck),
             10 => Ok(MsgType::AskTotalBalance),
             11 => Ok(MsgType::ChargeBalance),
             12 => Ok(MsgType::RegisterNewCard),
@@ -103,13 +105,17 @@ pub enum RegionalAdminMessage {
         pump_address: String,
         expense: Expense,
     },
+    PaymentProcessedAck {
+        pump_address: String,
+        expense: Expense,
+    },
 }
 
 /*
  * Messages used in the TCP protocol between Company and RegionalAdmin.
  */
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Serialize, Deserialize, Debug, Clone)]
 pub enum CompanyMessage {
     PaymentProcessed {
         pump_address: String,
@@ -190,7 +196,7 @@ impl Message for RefuelRequest {
 }
 
 #[allow(dead_code)]
-#[derive(Serialize, Deserialize, Clone, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Expense {
     pub company_id: u32,
     pub card_id: u32,

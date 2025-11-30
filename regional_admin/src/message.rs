@@ -1,5 +1,5 @@
 use actix::{Addr, Message};
-use common::message::Expense;
+use common::message::{Expense, MsgType};
 use serde::{Deserialize, Serialize};
 
 use crate::connection_actor::RegionalAdminConnectionActor;
@@ -45,15 +45,15 @@ impl PumpExpense {
 #[derive(Message, Clone, Serialize, Deserialize, Debug)]
 #[rtype(result = "()")]
 pub struct CompanyPaymentProcessed {
-    pub gas_pump_address: String,
+    pub pump_address: String,
     pub expense: Expense,
     pub accepted: bool,
 }
 
 impl CompanyPaymentProcessed {
-    pub fn new(gas_pump_address: String, expense: Expense, accepted: bool) -> Self {
+    pub fn new(pump_address: String, expense: Expense, accepted: bool) -> Self {
         Self {
-            gas_pump_address,
+            pump_address,
             expense,
             accepted,
         }
@@ -64,7 +64,6 @@ impl CompanyPaymentProcessed {
 #[derive(Message, Debug)]
 #[rtype(result = "()")]
 pub struct StoreCompanyConnection {
-    pub company_id: u32,
     pub connection: Addr<RegionalAdminConnectionActor>,
 }
 
@@ -74,4 +73,44 @@ pub struct StoreCompanyConnection {
 pub struct PumpConnection {
     pub pump_address: String,
     pub connection: Addr<RegionalAdminConnectionActor>,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SendToClient<T: Serialize + Send + 'static> {
+    pub msg_type: MsgType,
+    pub msg: T,
+}
+
+impl<T: Serialize + Send + 'static> SendToClient<T> {
+    pub fn new(msg_type: MsgType, msg: T) -> Self {
+        Self { msg_type, msg }
+    }
+}
+
+#[allow(dead_code)]
+#[derive(Message, Debug)]
+#[rtype(result = "()")]
+pub struct SendToPumpFailed {
+    pub pump_address: String,
+    pub msg_type: MsgType,
+    pub expense: Expense,
+    pub accepted: bool,
+}
+
+#[allow(dead_code)]
+#[derive(Message, Debug)]
+#[rtype(result = "()")]
+pub struct SendToPumpSuccess {
+    pub pump_address: String,
+    pub expense: Expense,
+}
+
+#[allow(dead_code)]
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SendPaymentProcessedToPump {
+    pub pump_address: String,
+    pub expense: Expense,
+    pub accepted: bool,
 }
