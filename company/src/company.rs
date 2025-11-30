@@ -442,7 +442,7 @@ impl Actor for CompanyHandler {
     fn started(&mut self, ctx: &mut Self::Context) {
         company_info!("[CompanyHandler {}] Actor started.", self.company_id);
         self.spawn_read_loop(ctx);
-        ctx.run_interval(std::time::Duration::from_secs(30), |act, ctx| {
+        ctx.run_interval(std::time::Duration::from_secs(5), |act, ctx| {
             act.retry_pending_confirmations(ctx);
         });
     }

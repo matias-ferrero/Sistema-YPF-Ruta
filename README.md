@@ -825,7 +825,7 @@ struct PendingConfirmation {
 4. **Persiste estado completo** a JSON en disco
 5. Envía mensaje `PaymentProcessed` al RegionalAdmin vía `RegionalAdminHandler`
 6. Al recibir `PaymentProcessedAck` del RegionalAdmin: Remueve de `pending_confirmations` y persiste
-7. Cada 30 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
+7. Cada 5 segundos: Reintenta confirmaciones pendientes (incrementa `retry_count`, actualiza `timestamp`)
 
 #### **Capa 2: RegionalAdmin (Buffer en Memoria)**
 
@@ -872,5 +872,5 @@ struct PendingMessage {
 
 -   **No hay deduplicación en Pump:** Mensajes reenviados múltiples veces podrían procesarse duplicadamente
 -   **Max 10 reintentos:** Confirmaciones que superan este límite se registran en logs pero no se eliminan del estado persistido
--   **Intervalo de reintento fijo:** Company reintenta cada 30 segundos (configurable vía constante `RETRY_INTERVAL_SECS`)
+-   **Intervalo de reintento fijo:** Company reintenta cada 5 segundos (configurable vía constante `RETRY_INTERVAL_SECS`)
 
