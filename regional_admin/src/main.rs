@@ -1,4 +1,3 @@
-use log::error;
 use std::env;
 pub mod connection_actor;
 pub mod message;
@@ -29,20 +28,16 @@ async fn main() {
         }
     };
 
-    let port = REGIONAL_ADMIN_PORT;
-    let listen_addr = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
+    let port = REGIONAL_ADMIN_PORT + regional_id as u32;
+    let listen_address = format!("{}{}", ADDRESS_REGIONAL_ADMIN, port);
 
     election_info!(
         "🚀 Iniciando RegionalAdmin {} en {}",
         regional_id,
-        listen_addr
+        listen_address
     );
 
-    // 1. Instanciar el actor con la dirección que necesita
-    let reg_admin = RegionalAdmin::new(regional_id, listen_addr.clone());
-
-    // 2. Iniciar el actor. Esto llama a `started()` internamente,
-    // que iniciará el listener de pumps y la conexión a Company Leader.
+    let reg_admin = RegionalAdmin::new(regional_id, listen_address.clone());
     let _ = reg_admin.start();
 
     leader_info!(
