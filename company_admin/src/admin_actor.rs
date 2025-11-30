@@ -1,5 +1,5 @@
 use actix::{Actor, ActorFutureExt, AsyncContext, Context, Handler, Message, System, WrapFuture};
-use log::{debug, error, info};
+use common::{company_debug, company_error, company_info};
 use serde_json::Value;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::mpsc;
@@ -43,7 +43,7 @@ impl CompanyAdminActor {
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        debug!("CompanyAdminActor reader task cancelled gracefully");
+                        company_debug!("CompanyAdminActor reader task cancelled gracefully");
                         break;
                     }
 
@@ -57,8 +57,8 @@ impl CompanyAdminActor {
                                 addr.do_send(TcpIncoming { msg_type, payload });
                             },
                             Err(_) => {
-                                debug!("Connection to server closed");
-                                debug!("Terminating program - cannot proceed without server connection");
+                                company_debug!("Connection to server closed");
+                                company_debug!("Terminating program - cannot proceed without server connection");
                                 System::current().stop();
                                 std::process::exit(1);
                             }
@@ -66,7 +66,7 @@ impl CompanyAdminActor {
                     }
                 }
             }
-            debug!("CompanyAdmin TCP reader task terminated");
+            company_debug!("CompanyAdmin TCP reader task terminated");
         });
     }
 
@@ -80,7 +80,7 @@ impl CompanyAdminActor {
             .map(|(writer, r), actor, _| {
                 actor.writer = Some(writer);
                 if let Err(e) = r {
-                    error!("send error: {}", e);
+                    company_error!("send error: {}", e);
                 }
             });
 
@@ -95,17 +95,17 @@ impl Actor for CompanyAdminActor {
     fn stopping(&mut self, _ctx: &mut Self::Context) -> actix::Running {
         if let Some(token) = &self.reader_task_cancel_token {
             token.cancel();
-            debug!("Cancelling CompanyAdmin reader task...");
+            company_debug!("Cancelling CompanyAdmin reader task...");
         }
         actix::Running::Stop
     }
 
     fn stopped(&mut self, _ctx: &mut Self::Context) {
-        info!("[COMPANY ADMIN {}] Actor stopped!", self.company_id);
+        company_info!("[CompanyAdmin {}] Actor stopped!", self.company_id);
     }
 
     fn started(&mut self, ctx: &mut Context<Self>) {
-        info!("[COMPANY ADMIN {}] Actor started!", self.company_id);
+        company_info!("[CompanyAdmin {}] Actor started!", self.company_id);
         let reader = self.reader.take().unwrap();
 
         let cancel_token = CancellationToken::new();
@@ -155,27 +155,47 @@ impl Handler<ChargeBalance> for CompanyAdminActor {
     }
 }
 
-impl Handler<CheckLimit> for CompanyAdminActor {
+impl Handler<RegisterNewCard> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: CheckLimit, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: RegisterNewCard, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::CheckLimit,
+            MsgType::RegisterNewCard,
+            serde_json::json!({ "card_id": msg.card_id, "amount": msg.amount }),
+        );
+    }
+}
+
+impl Handler<CheckCardLimit> for CompanyAdminActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: CheckCardLimit, ctx: &mut Self::Context) {
+        self.send_json(
+            ctx,
+            MsgType::CheckCardLimit,
             serde_json::json!({ "card_id": msg.card_id }),
         );
     }
 }
 
-impl Handler<EstablishCarBalance> for CompanyAdminActor {
+impl Handler<EstablishCardBalance> for CompanyAdminActor {
     type Result = ();
 
-    fn handle(&mut self, msg: EstablishCarBalance, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: EstablishCardBalance, ctx: &mut Self::Context) {
         self.send_json(
             ctx,
-            MsgType::EstablishCarBalance,
+            MsgType::EstablishCardBalance,
             serde_json::json!({ "card_id": msg.card_id, "amount": msg.amount }),
         );
+    }
+}
+
+impl Handler<CheckAllCards> for CompanyAdminActor {
+    type Result = ();
+
+    fn handle(&mut self, _msg: CheckAllCards, ctx: &mut Self::Context) {
+        self.send_json(ctx, MsgType::CheckAllCards, serde_json::json!({}));
     }
 }
 

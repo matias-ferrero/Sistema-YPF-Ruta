@@ -112,15 +112,25 @@ impl CompanyHandler {
                         addr.do_send(ChargeBalance { amount });
                     }
 
-                    MsgType::CheckLimit => {
-                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
-                        addr.do_send(CheckLimit { card_id });
-                    }
-
-                    MsgType::EstablishCarBalance => {
+                    MsgType::RegisterNewCard => {
                         let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
                         let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(EstablishCarBalance { card_id, amount });
+                        addr.do_send(RegisterNewCard { card_id, amount });
+                    }
+
+                    MsgType::CheckCardLimit => {
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        addr.do_send(CheckCardLimit { card_id });
+                    }
+
+                    MsgType::EstablishCardBalance => {
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(EstablishCardBalance { card_id, amount });
+                    }
+
+                    MsgType::CheckAllCards => {
+                        addr.do_send(CheckAllCards);
                     }
 
                     MsgType::CheckExpenses => {
@@ -144,17 +154,12 @@ impl CompanyHandler {
         msg_type: MsgType,
         payload: &T,
     ) {
-        let serialized = match serde_json::to_string(payload) {
-            Ok(s) => s,
-            Err(e) => {
-                company_error!("serialize error: {}", e);
-                return;
-            }
-        };
-
         if let Some(mut writer) = self.writer.take() {
+            let payload_owned = serde_json::to_value(payload).unwrap();
+
             let fut = async move {
-                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
+                let res =
+                    TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_owned).await;
                 (writer, res)
             }
             .into_actor(self)
@@ -180,6 +185,30 @@ impl CompanyHandler {
 
         self.persist_state();
         Ok(self.balance)
+    }
+
+    pub fn create_new_card(&mut self, card_id: u32, initial_balance: u32) -> Result<u32, String> {
+        if self.cards.contains_key(&card_id) {
+            return Err(format!("Card ID {} already exists", card_id));
+        }
+
+        company_info!(
+            "[CompanyHandler {}] Registering new Card ID {} with initial balance: {}",
+            self.company_id,
+            card_id,
+            initial_balance
+        );
+
+        self.cards.insert(
+            card_id,
+            Card {
+                saldo_actual: initial_balance,
+                gastos_recientes: Vec::new(),
+            },
+        );
+
+        self.persist_state();
+        Ok(initial_balance)
     }
 
     pub fn get_card_limit(&self, card_id: u32) -> Result<u32, String> {
@@ -213,6 +242,13 @@ impl CompanyHandler {
                 Err(error_msg)
             }
         }
+    }
+
+    pub fn get_all_cards(&self) -> Vec<(u32, Card)> {
+        self.cards
+            .iter()
+            .map(|(card_id, card)| (*card_id, card.clone()))
+            .collect()
     }
 
     pub fn get_all_expenses(&self) -> Vec<Expense> {
@@ -382,10 +418,31 @@ impl Handler<ChargeBalance> for CompanyHandler {
     }
 }
 
-impl Handler<CheckLimit> for CompanyHandler {
+impl Handler<RegisterNewCard> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: CheckLimit, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: RegisterNewCard, ctx: &mut Self::Context) {
+        let id = msg.card_id.parse::<u32>().unwrap_or(0);
+        let res = self.create_new_card(id, msg.amount);
+
+        let payload = match res {
+            Ok(init_balance) => serde_json::json!({
+                "tarjeta_id": id,
+                "saldo_inicial": init_balance
+            }),
+            Err(err_msg) => serde_json::json!({
+                "error": err_msg
+            }),
+        };
+
+        self.send_msg(ctx, MsgType::RegisterNewCard, &payload);
+    }
+}
+
+impl Handler<CheckCardLimit> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: CheckCardLimit, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.get_card_limit(id);
 
@@ -399,14 +456,14 @@ impl Handler<CheckLimit> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::CheckLimit, &payload);
+        self.send_msg(ctx, MsgType::CheckCardLimit, &payload);
     }
 }
 
-impl Handler<EstablishCarBalance> for CompanyHandler {
+impl Handler<EstablishCardBalance> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: EstablishCarBalance, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: EstablishCardBalance, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.set_card_limit(id, msg.amount);
 
@@ -420,7 +477,32 @@ impl Handler<EstablishCarBalance> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::EstablishCarBalance, &payload);
+        self.send_msg(ctx, MsgType::EstablishCardBalance, &payload);
+    }
+}
+
+impl Handler<CheckAllCards> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, _msg: CheckAllCards, ctx: &mut Self::Context) {
+        let tarjetas: Vec<_> = self
+            .get_all_cards()
+            .into_iter()
+            .map(|(card_id, card)| {
+                serde_json::json!({
+                    "card_id": card_id,
+                    "saldo_actual": card.saldo_actual,
+                    "gastos_recientes": card.gastos_recientes.len()
+                })
+            })
+            .collect();
+
+        let payload = serde_json::json!({
+            "cantidad_tarjetas": tarjetas.len(),
+            "tarjetas": tarjetas
+        });
+
+        self.send_msg(ctx, MsgType::CheckAllCards, &payload);
     }
 }
 
