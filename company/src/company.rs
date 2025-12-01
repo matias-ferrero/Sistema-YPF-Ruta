@@ -19,6 +19,7 @@ pub struct ProcessPumpExpense {
     pub pump_address: String,
     pub expense: Expense,
     pub regional_admin_id: String,
+    pub service_station_id: String,
 }
 
 #[derive(Message)]
@@ -33,6 +34,13 @@ pub struct PaymentProcessedAck {
 pub struct StoreRegionalAdminHandler {
     pub regional_admin_id: String,
     pub handler: Addr<crate::regional::RegionalAdminHandler>,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ServiceStationReconnected {
+    pub service_station_id: String,
+    pub regional_admin_id: String,
 }
 
 #[allow(dead_code)]
@@ -115,6 +123,7 @@ impl CompanyHandler {
         pump_address: &str,
         expense: &Expense,
         accepted: bool,
+        service_station_id: &str,
     ) {
         if let Some(regional_handler) = self.regional_admin_handlers.get(regional_id) {
             company_debug!(
@@ -130,6 +139,7 @@ impl CompanyHandler {
                 pump_address: pump_address.to_string(),
                 expense: expense.clone(),
                 accepted,
+                service_station_id: service_station_id.to_string(),
             });
         } else {
             company_error!(
@@ -194,6 +204,7 @@ impl CompanyHandler {
                     &confirmation.pump_address,
                     &confirmation.expense,
                     confirmation.accepted,
+                    &confirmation.service_station_id,
                 );
             }
         }
@@ -718,12 +729,14 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
             timestamp: Self::current_timestamp(),
             retry_count: 0,
             regional_admin_id: msg.regional_admin_id.clone(),
+            service_station_id: msg.service_station_id.clone(),
         };
 
         company_debug!(
-            "[CompanyHandler {}] Adding pending confirmation: key={}, accepted={}",
+            "[CompanyHandler {}] Adding pending confirmation: key={}, service_station={}, accepted={}",
             self.company_id,
             key,
+            msg.service_station_id,
             accepted
         );
 
@@ -737,6 +750,7 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
             &msg.pump_address,
             &msg.expense,
             accepted,
+            &msg.service_station_id,
         );
 
         company_debug!(
@@ -788,6 +802,73 @@ impl Handler<StoreRegionalAdminHandler> for CompanyHandler {
         );
         self.regional_admin_handlers
             .insert(msg.regional_admin_id, msg.handler);
+    }
+}
+
+impl Handler<ServiceStationReconnected> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: ServiceStationReconnected, ctx: &mut Self::Context) -> Self::Result {
+        company_info!(
+            "[CompanyHandler {}] Service station {} reconnected to new regional admin {}",
+            self.company_id,
+            msg.service_station_id,
+            msg.regional_admin_id
+        );
+
+        // Find all pending confirmations for this service station
+        let mut to_retry = Vec::new();
+        for (key, confirmation) in self.pending_confirmations.iter() {
+            if confirmation.service_station_id == msg.service_station_id {
+                to_retry.push((key.clone(), confirmation.clone()));
+            }
+        }
+
+        if to_retry.is_empty() {
+            company_debug!(
+                "[CompanyHandler {}] No pending confirmations found for service station {}",
+                self.company_id,
+                msg.service_station_id
+            );
+            return;
+        }
+
+        company_info!(
+            "[CompanyHandler {}] Found {} pending confirmations for service station {}, retrying via new regional admin {}",
+            self.company_id,
+            to_retry.len(),
+            msg.service_station_id,
+            msg.regional_admin_id
+        );
+
+        // Update all matching pending confirmations with new regional admin ID and retry
+        let current_time = Self::current_timestamp();
+        for (key, confirmation) in to_retry {
+            if let Some(pending) = self.pending_confirmations.get_mut(&key) {
+                pending.regional_admin_id = msg.regional_admin_id.clone();
+                pending.retry_count += 1;
+                pending.timestamp = current_time;
+
+                company_debug!(
+                    "[CompanyHandler {}] Retrying confirmation via new regional admin: pump={}, expense_total={}, attempt={}",
+                    self.company_id,
+                    confirmation.pump_address,
+                    confirmation.expense.total,
+                    pending.retry_count
+                );
+
+                self.send_payment_processed_to_regional_admin(
+                    ctx,
+                    &msg.regional_admin_id,
+                    &confirmation.pump_address,
+                    &confirmation.expense,
+                    confirmation.accepted,
+                    &msg.service_station_id,
+                );
+            }
+        }
+
+        self.persist_state();
     }
 }
 

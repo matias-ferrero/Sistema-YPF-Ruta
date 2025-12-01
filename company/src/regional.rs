@@ -36,6 +36,7 @@ pub struct ForwardPumpExpense {
     pub pump_address: String,
     pub expense: Expense,
     pub regional_admin_id: String,
+    pub service_station_id: String,
 }
 
 #[derive(Message)]
@@ -44,6 +45,7 @@ pub struct SendPaymentProcessed {
     pub pump_address: String,
     pub expense: Expense,
     pub accepted: bool,
+    pub service_station_id: String,
 }
 
 #[derive(Message)]
@@ -52,6 +54,14 @@ pub struct ForwardPaymentAck {
     pub pump_address: String,
     pub expense: Expense,
 }
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct ServiceStationReconnected {
+    pub service_station_id: String,
+    pub regional_admin_id: String,
+}
+
 #[allow(dead_code)]
 pub struct RegionalAdminHandler {
     reg_admin_id: String,
@@ -103,19 +113,16 @@ impl RegionalAdminHandler {
                             Ok(msg_type) => match msg_type {
                                 MsgType::PumpExpense => {
                                     match TCPProtocol::receive_msg_from_reader(&mut reader).await {
-                                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense }) => {
+                                        Ok(RegionalAdminMessage::PumpExpense { pump_address, expense, service_station_id }) => {
                                             addr.do_send(ForwardPumpExpense {
                                                 pump_address,
                                                 expense,
                                                 regional_admin_id: reg_admin_id.clone(),
+                                                service_station_id,
                                             });
                                         }
-                                        Ok(RegionalAdminMessage::PaymentProcessedAck { .. }) => {
-                                            regional_admin_debug!("Unexpected PaymentProcessedAck while parsing PumpExpense");
-                                        }
-                                        Err(e) => {
-                                            regional_admin_debug!("Error parsing PumpExpense: {}", e);
-                                            break;
+                                        _ => {
+                                            regional_admin_debug!("Unexpected message while parsing PumpExpense");
                                         }
                                     }
                                 }
@@ -124,12 +131,26 @@ impl RegionalAdminHandler {
                                         Ok(RegionalAdminMessage::PaymentProcessedAck { pump_address, expense }) => {
                                             addr.do_send(ForwardPaymentAck { pump_address, expense });
                                         }
-                                        Ok(RegionalAdminMessage::PumpExpense { .. }) => {
-                                            regional_admin_debug!("Unexpected PumpExpense while parsing PaymentProcessedAck");
+                                        _ => {
+                                            regional_admin_debug!("Unexpected message while parsing PaymentProcessedAck");
                                         }
-                                        Err(e) => {
-                                            regional_admin_debug!("Error parsing PaymentProcessedAck: {}", e);
-                                            break;
+                                    }
+                                }
+                                MsgType::ServiceStationReconnected => {
+                                    match TCPProtocol::receive_msg_from_reader(&mut reader).await {
+                                        Ok(RegionalAdminMessage::ServiceStationReconnected { service_station_id, regional_admin_id }) => {
+                                            regional_admin_info!(
+                                                "[RegionalAdminHandler {}] Service station '{}' reconnected",
+                                                reg_admin_id,
+                                                service_station_id
+                                            );
+                                            addr.do_send(ServiceStationReconnected {
+                                                service_station_id,
+                                                regional_admin_id,
+                                            });
+                                        }
+                                        _ => {
+                                            regional_admin_debug!("Unexpected message while parsing ServiceStationReconnected");
                                         }
                                     }
                                 }
@@ -230,6 +251,8 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
         let pump_address = msg.pump_address.clone();
         let pump_address_for_response = msg.pump_address;
         let regional_admin_id = msg.regional_admin_id.clone();
+        let service_station_id = msg.service_station_id.clone();
+        let service_station_id_for_response = msg.service_station_id;
         let self_addr = ctx.address();
 
         // 1) Pedir CompanyHandler al registry
@@ -244,12 +267,20 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                 expense,
                 pump_address,
                 regional_admin_id,
+                service_station_id,
                 self_addr,
             )
         }
         .into_actor(self)
         .then(
-            |(maybe_company_addr, expense, pump_address, regional_admin_id, self_addr),
+            |(
+                maybe_company_addr,
+                expense,
+                pump_address,
+                regional_admin_id,
+                service_station_id,
+                self_addr,
+            ),
              actor,
              ctx| {
                 if let Some(company_addr) = maybe_company_addr {
@@ -266,6 +297,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                                 pump_address: pump_address.clone(),
                                 expense: expense_copy,
                                 regional_admin_id: regional_admin_id.clone(),
+                                service_station_id: service_station_id.clone(),
                             })
                             .await
                             .unwrap_or(false);
@@ -281,6 +313,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                                 pump_address,
                                 expense,
                                 accepted: response,
+                                service_station_id: service_station_id_for_response,
                             },
                         );
                     })
@@ -291,6 +324,7 @@ impl Handler<ForwardPumpExpense> for RegionalAdminHandler {
                         pump_address: pump_address_for_response,
                         expense,
                         accepted: false,
+                        service_station_id: service_station_id_for_response,
                     };
                     actor.send_msg(ctx, MsgType::PaymentProcessed, fail);
                 }
@@ -361,8 +395,42 @@ impl Handler<SendPaymentProcessed> for RegionalAdminHandler {
             pump_address: msg.pump_address,
             expense: msg.expense,
             accepted: msg.accepted,
+            service_station_id: msg.service_station_id,
         };
 
         self.send_msg(ctx, MsgType::PaymentProcessed, payment_msg);
+    }
+}
+
+impl Handler<ServiceStationReconnected> for RegionalAdminHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: ServiceStationReconnected, ctx: &mut Self::Context) {
+        regional_admin_info!(
+            "[RegionalAdminHandler {}] Service station '{}' reconnected via regional_admin '{}'",
+            self.reg_admin_id,
+            msg.service_station_id,
+            msg.regional_admin_id
+        );
+
+        let registry = self.registry.clone();
+        let regional_admin_id = msg.regional_admin_id.clone();
+        let self_addr = ctx.address();
+        let service_station_id = msg.service_station_id.clone();
+
+        async move { (registry, regional_admin_id, self_addr, service_station_id) }
+            .into_actor(self)
+            .then(
+                |(registry, regional_admin_id, self_addr, service_station_id), _actor, _ctx| {
+                    registry.do_send(crate::registry::NotifyServiceStationReconnection {
+                        service_station_id: service_station_id.clone(),
+                        regional_admin_id: regional_admin_id.clone(),
+                        regional_admin_handler: self_addr,
+                    });
+
+                    async {}.into_actor(_actor)
+                },
+            )
+            .spawn(ctx);
     }
 }

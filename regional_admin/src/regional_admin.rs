@@ -14,8 +14,11 @@ use crate::message::*;
 
 #[derive(Clone, Debug)]
 pub enum PendingMessageType {
-    PaymentProcessed { expense: Expense, accepted: bool },
-    // TODO: Future message types
+    PaymentProcessed {
+        pump_address: String,
+        expense: Expense,
+        accepted: bool,
+    },
 }
 
 #[derive(Clone, Debug)]
@@ -39,9 +42,9 @@ pub struct PendingMessage {
 pub struct RegionalAdmin {
     address: String,
     id: u32,
-    pump_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>, // TODO: Pump connections must be leaders
+    service_station_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>, // service_station_id -> leader connection actor
     company_connection: Option<Addr<RegionalAdminConnectionActor>>,
-    pending_messages: HashMap<String, Vec<PendingMessage>>,
+    pending_messages: HashMap<String, Vec<PendingMessage>>, // Indexed by service_station_id
 }
 
 impl RegionalAdmin {
@@ -56,7 +59,7 @@ impl RegionalAdmin {
         Self {
             address,
             id: province_id,
-            pump_connections: HashMap::new(),
+            service_station_connections: HashMap::new(),
             company_connection: None,
             pending_messages: HashMap::new(),
         }
@@ -108,11 +111,10 @@ impl RegionalAdmin {
 
                         match buf_reader.read_line(&mut handshake).await {
                             Ok(_) => {
-                                let pump_address = if let Some(addr) =
-                                    handshake.strip_prefix("PUMP ")
-                                {
-                                    addr.trim().to_string()
-                                } else {
+                                // Handshake format: "PUMP <address> <service_station_id>"
+                                let parts: Vec<&str> = handshake.split_whitespace().collect();
+
+                                if parts.len() < 3 || parts[0] != "PUMP" {
                                     crash_info!(
                                         "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
                                         province_name,
@@ -121,13 +123,17 @@ impl RegionalAdmin {
                                         handshake.trim()
                                     );
                                     continue;
-                                };
+                                }
+
+                                let pump_address = parts[1].to_string();
+                                let service_station_id = parts[2].to_string();
 
                                 fuel_info!(
-                                    "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {}",
+                                    "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {} (service_station: {})",
                                     province_name,
                                     province_id,
-                                    pump_address
+                                    pump_address,
+                                    service_station_id
                                 );
 
                                 let reader = buf_reader.into_inner();
@@ -140,6 +146,7 @@ impl RegionalAdmin {
 
                                 admin_addr.do_send(PumpConnection {
                                     pump_address,
+                                    service_station_id,
                                     connection: conn_actor,
                                 });
                             }
@@ -251,26 +258,33 @@ impl RegionalAdmin {
     }
 
     fn retry_pending_deliveries(&mut self, _ctx: &mut Context<Self>) {
-        let pumps_with_pending: Vec<String> = self.pending_messages.keys().cloned().collect();
+        let stations_with_pending: Vec<String> = self.pending_messages.keys().cloned().collect();
 
-        for pump_address in pumps_with_pending {
+        for service_station_id in stations_with_pending {
             #[allow(clippy::collapsible_if)]
-            if let Some(pump_conn_actor) = self.pump_connections.get(&pump_address) {
-                if let Some(pending_msgs) = self.pending_messages.remove(&pump_address) {
+            if let Some(station_conn_actor) =
+                self.service_station_connections.get(&service_station_id)
+            {
+                if let Some(pending_msgs) = self.pending_messages.remove(&service_station_id) {
                     fuel_info!(
-                        "📤 RegionalAdmin {} delivering {} buffered messages to reconnected pump '{}'",
+                        "📤 RegionalAdmin {} delivering {} buffered messages to reconnected service_station '{}'",
                         self.id,
                         pending_msgs.len(),
-                        pump_address
+                        service_station_id
                     );
 
                     for pending_msg in pending_msgs {
                         match pending_msg.message {
-                            PendingMessageType::PaymentProcessed { expense, accepted } => {
-                                pump_conn_actor.do_send(SendPaymentProcessedToPump {
-                                    pump_address: pump_address.clone(),
+                            PendingMessageType::PaymentProcessed {
+                                pump_address,
+                                expense,
+                                accepted,
+                            } => {
+                                station_conn_actor.do_send(SendPaymentProcessedToPump {
+                                    pump_address,
                                     expense,
                                     accepted,
+                                    service_station_id: service_station_id.clone(),
                                 });
                             }
                         }
@@ -280,18 +294,20 @@ impl RegionalAdmin {
         }
     }
 
-    fn buffer_msg(&mut self, address: &str, pending_msg: PendingMessage) {
+    fn buffer_msg(&mut self, service_station_id: &str, pending_msg: PendingMessage) {
         #[allow(clippy::unwrap_or_default)]
         self.pending_messages
-            .entry(address.to_string())
+            .entry(service_station_id.to_string())
             .or_insert_with(Vec::new)
             .push(pending_msg);
 
         fuel_debug!(
-            "📦 RegionalAdmin {} buffered message for address '{}' (total buffered: {})",
+            "📦 RegionalAdmin {} buffered message for service_station '{}' (total buffered: {})",
             self.id,
-            address,
-            self.pending_messages.get(address).map_or(0, |v| v.len())
+            service_station_id,
+            self.pending_messages
+                .get(service_station_id)
+                .map_or(0, |v| v.len())
         );
     }
 
@@ -352,34 +368,84 @@ impl Handler<PumpConnection> for RegionalAdmin {
 
     fn handle(&mut self, msg: PumpConnection, _ctx: &mut Self::Context) -> Self::Result {
         fuel_info!(
-            "📡 RegionalAdmin {} storing connection for pump: {}",
+            "📡 RegionalAdmin {} storing leader connection for service_station: {} (pump: {})",
             self.id,
+            msg.service_station_id,
             msg.pump_address
         );
-        self.pump_connections
-            .insert(msg.pump_address.clone(), msg.connection.clone());
+
+        let is_reconnection = self
+            .service_station_connections
+            .contains_key(&msg.service_station_id);
+
+        if let Some(old_conn) = self
+            .service_station_connections
+            .insert(msg.service_station_id.clone(), msg.connection.clone())
+        {
+            fuel_info!(
+                "🔄 RegionalAdmin {} replaced leader connection for service_station {} (new leader: {})",
+                self.id,
+                msg.service_station_id,
+                msg.pump_address
+            );
+            drop(old_conn);
+        }
+
+        if let Some(company_conn_actor) = &self.company_connection {
+            let regional_admin_id: String = format!("{}", self.id);
+
+            let reconnect_msg = RegionalAdminMessage::ServiceStationReconnected {
+                service_station_id: msg.service_station_id.clone(),
+                regional_admin_id,
+            };
+
+            company_conn_actor.do_send(SendToClient::new(
+                MsgType::ServiceStationReconnected,
+                reconnect_msg,
+            ));
+
+            if is_reconnection {
+                fuel_info!(
+                    "📢 RegionalAdmin {} notified Company about service_station '{}' RECONNECTION",
+                    self.id,
+                    msg.service_station_id
+                );
+            } else {
+                fuel_info!(
+                    "📢 RegionalAdmin {} notified Company about service_station '{}' FIRST CONNECTION",
+                    self.id,
+                    msg.service_station_id
+                );
+            }
+        }
 
         election_debug!(
-            "RegionalAdmin {} now has {} pump connections",
+            "RegionalAdmin {} now has {} service station leader connections",
             self.id,
-            self.pump_connections.len()
+            self.service_station_connections.len()
         );
 
-        if let Some(pending_msgs) = self.pending_messages.remove(&msg.pump_address) {
+        if let Some(pending_msgs) = self.pending_messages.remove(&msg.service_station_id) {
             fuel_info!(
-                "📤 RegionalAdmin {} delivering {} buffered messages to reconnected pump '{}'",
+                "📤 RegionalAdmin {} delivering {} buffered messages to reconnected service_station '{}' leader ({})",
                 self.id,
                 pending_msgs.len(),
+                msg.service_station_id,
                 msg.pump_address
             );
 
             for pending_msg in pending_msgs {
                 match pending_msg.message {
-                    PendingMessageType::PaymentProcessed { expense, accepted } => {
+                    PendingMessageType::PaymentProcessed {
+                        pump_address,
+                        expense,
+                        accepted,
+                    } => {
                         msg.connection.do_send(SendPaymentProcessedToPump {
-                            pump_address: msg.pump_address.clone(),
+                            pump_address,
                             expense,
                             accepted,
+                            service_station_id: msg.service_station_id.clone(),
                         });
                     }
                 }
@@ -402,9 +468,10 @@ impl Handler<PumpExpense> for RegionalAdmin {
 
     fn handle(&mut self, msg: PumpExpense, _ctx: &mut Self::Context) -> Self::Result {
         fuel_info!(
-            "💰 RegionalAdmin {} processing expense from pump {}: company_id={}, card_id={}, total=${}, date={}",
+            "💰 RegionalAdmin {} processing expense from pump {} (service_station: {}): company_id={}, card_id={}, total=${}, date={}",
             self.id,
             msg.pump_address,
+            msg.service_station_id,
             msg.expense.company_id,
             msg.expense.card_id,
             msg.expense.total,
@@ -415,20 +482,23 @@ impl Handler<PumpExpense> for RegionalAdmin {
             let regional_msg = RegionalAdminMessage::PumpExpense {
                 pump_address: msg.pump_address.clone(),
                 expense: msg.expense.clone(),
+                service_station_id: msg.service_station_id.clone(),
             };
 
             company_conn_actor.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
 
             fuel_debug!(
-                "✅ RegionalAdmin {} forwarded expense from pump '{}' to Company Leader",
+                "✅ RegionalAdmin {} forwarded expense from pump '{}' (service_station: {}) to Company Leader",
                 self.id,
-                msg.pump_address
+                msg.pump_address,
+                msg.service_station_id
             );
         } else {
             crash_info!(
-                "❌ RegionalAdmin {} no connection found for Company Leader, cannot forward expense from pump '{}'",
+                "❌ RegionalAdmin {} no connection found for Company Leader, cannot forward expense from pump '{}' (service_station: {})",
                 self.id,
-                msg.pump_address
+                msg.pump_address,
+                msg.service_station_id
             );
         }
     }
@@ -438,70 +508,87 @@ impl Handler<CompanyPaymentProcessed> for RegionalAdmin {
     type Result = ();
 
     fn handle(&mut self, msg: CompanyPaymentProcessed, _ctx: &mut Self::Context) -> Self::Result {
+        let service_station_id = Some(msg.service_station_id.clone());
+
         if msg.accepted {
             fuel_info!(
-                "✅ RegionalAdmin {} payment ACCEPTED for pump '{}': company_id={}, card_id={}, total=${}",
+                "✅ RegionalAdmin {} payment ACCEPTED for pump '{}' (service_station: {:?}): company_id={}, card_id={}, total=${}",
                 self.id,
                 msg.pump_address,
+                service_station_id,
                 msg.expense.company_id,
                 msg.expense.card_id,
                 msg.expense.total
             );
         } else {
             crash_info!(
-                "❌ RegionalAdmin {} payment REJECTED for pump '{}': company_id={}, card_id={}, total=${}",
+                "❌ RegionalAdmin {} payment REJECTED for pump '{}' (service_station: {:?}): company_id={}, card_id={}, total=${}",
                 self.id,
                 msg.pump_address,
+                service_station_id,
                 msg.expense.company_id,
                 msg.expense.card_id,
                 msg.expense.total
             );
         }
 
-        if let Some(pump_conn_actor) = self.pump_connections.get(&msg.pump_address) {
-            fuel_debug!(
-                "📤 RegionalAdmin {} sending PaymentProcessed to connected pump '{}'",
-                self.id,
-                msg.pump_address
-            );
-            pump_conn_actor.do_send(SendPaymentProcessedToPump {
-                pump_address: msg.pump_address.clone(),
-                expense: msg.expense.clone(),
-                accepted: msg.accepted,
-            });
-        } else {
-            fuel_info!(
-                "⚠️ RegionalAdmin {} pump '{}' not in connections - buffering PaymentProcessed (waiting for pump to send next expense)",
-                self.id,
-                msg.pump_address
-            );
+        if let Some(service_station_id) = &service_station_id {
+            if let Some(service_station_conn) =
+                self.service_station_connections.get(service_station_id)
+            {
+                fuel_debug!(
+                    "📤 RegionalAdmin {} sending PaymentProcessed to service_station '{}' leader",
+                    self.id,
+                    service_station_id
+                );
+                service_station_conn.do_send(SendPaymentProcessedToPump {
+                    pump_address: msg.pump_address.clone(),
+                    expense: msg.expense.clone(),
+                    accepted: msg.accepted,
+                    service_station_id: service_station_id.clone(),
+                });
+            } else {
+                fuel_info!(
+                    "⚠️ RegionalAdmin {} service_station '{}' leader not connected - buffering PaymentProcessed",
+                    self.id,
+                    service_station_id
+                );
 
-            // Check if this message is already buffered to prevent duplicates
-            let already_buffered = self.pending_messages
-                .get(&msg.pump_address)
-                .map(|msgs| {
-                    msgs.iter().any(|pm| {
-                        matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
-                            if expense.card_id == msg.expense.card_id
-                            && expense.total == msg.expense.total
-                            && expense.date == msg.expense.date
-                            && *accepted == msg.accepted)
+                // Check if this message is already buffered to prevent duplicates
+                let already_buffered = self.pending_messages
+                    .get(service_station_id)
+                    .map(|msgs| {
+                        msgs.iter().any(|pm| {
+                            matches!(&pm.message, PendingMessageType::PaymentProcessed { pump_address, expense, accepted }
+                                if pump_address == &msg.pump_address
+                                && expense.card_id == msg.expense.card_id
+                                && expense.total == msg.expense.total
+                                && expense.date == msg.expense.date
+                                && *accepted == msg.accepted)
+                        })
                     })
-                })
-                .unwrap_or(false);
+                    .unwrap_or(false);
 
-            if !already_buffered {
-                let pending_msg = PendingMessage {
-                    msg_type: MsgType::PaymentProcessed,
-                    message: PendingMessageType::PaymentProcessed {
-                        expense: msg.expense.clone(),
-                        accepted: msg.accepted,
-                    },
-                    timestamp: Self::current_timestamp(),
-                };
+                if !already_buffered {
+                    let pending_msg = PendingMessage {
+                        msg_type: MsgType::PaymentProcessed,
+                        message: PendingMessageType::PaymentProcessed {
+                            pump_address: msg.pump_address.clone(),
+                            expense: msg.expense.clone(),
+                            accepted: msg.accepted,
+                        },
+                        timestamp: Self::current_timestamp(),
+                    };
 
-                self.buffer_msg(&msg.pump_address, pending_msg);
+                    self.buffer_msg(service_station_id, pending_msg);
+                }
             }
+        } else {
+            crash_info!(
+                "❌ RegionalAdmin {} received PaymentProcessed with no service_station_id for pump '{}'",
+                self.id,
+                msg.pump_address
+            );
         }
     }
 }
@@ -524,28 +611,21 @@ impl Handler<SendToPumpFailed> for RegionalAdmin {
 
     fn handle(&mut self, msg: SendToPumpFailed, _ctx: &mut Self::Context) -> Self::Result {
         crash_info!(
-            "❌ RegionalAdmin {} send FAILED for pump '{}', msg_type {:?} - connection broken",
+            "❌ RegionalAdmin {} send FAILED for service_station '{}', msg_type {:?} - connection broken",
             self.id,
-            msg.pump_address,
+            msg.service_station_id,
             msg.msg_type
         );
-
-        if self.pump_connections.remove(&msg.pump_address).is_some() {
-            fuel_info!(
-                "🔌 RegionalAdmin {} removed BROKEN connection for pump '{}'",
-                self.id,
-                msg.pump_address
-            );
-        }
 
         // Check if this message is already buffered to prevent duplicates
         let already_buffered = self
             .pending_messages
-            .get(&msg.pump_address)
+            .get(&msg.service_station_id)
             .map(|msgs| {
                 msgs.iter().any(|pm| {
-                    matches!(&pm.message, PendingMessageType::PaymentProcessed { expense, accepted }
-                        if expense.card_id == msg.expense.card_id
+                    matches!(&pm.message, PendingMessageType::PaymentProcessed { pump_address, expense, accepted }
+                        if pump_address == &msg.pump_address
+                        && expense.card_id == msg.expense.card_id
                         && expense.total == msg.expense.total
                         && expense.date == msg.expense.date
                         && *accepted == msg.accepted)
@@ -555,20 +635,21 @@ impl Handler<SendToPumpFailed> for RegionalAdmin {
 
         if !already_buffered {
             fuel_info!(
-                "📦 RegionalAdmin {} buffering failed message for pump '{}' (will retry when pump reconnects)",
+                "📦 RegionalAdmin {} buffering failed message for service_station '{}' (will retry when leader reconnects)",
                 self.id,
-                msg.pump_address
+                msg.service_station_id
             );
             let pending_msg = PendingMessage {
                 msg_type: msg.msg_type,
                 message: PendingMessageType::PaymentProcessed {
+                    pump_address: msg.pump_address,
                     expense: msg.expense.clone(),
                     accepted: msg.accepted,
                 },
                 timestamp: Self::current_timestamp(),
             };
 
-            self.buffer_msg(&msg.pump_address, pending_msg);
+            self.buffer_msg(&msg.service_station_id, pending_msg);
         }
     }
 }

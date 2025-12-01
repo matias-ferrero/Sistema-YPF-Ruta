@@ -89,15 +89,21 @@ impl RegionalAdminConnectionActor {
             Ok(RegionalAdminMessage::PumpExpense {
                 pump_address,
                 expense,
+                service_station_id,
             }) => {
                 fuel_info!(
-                    "💰 Received PumpExpense from {}: company_id={}, total=${}",
+                    "💰 Received PumpExpense from {}: company_id={}, total=${}, service_station={}",
                     pump_address,
                     expense.company_id,
-                    expense.total
+                    expense.total,
+                    service_station_id
                 );
-                let pump_expense =
-                    PumpExpense::with_connection(pump_address.clone(), expense, conn_addr.clone());
+                let pump_expense = PumpExpense::with_connection(
+                    pump_address.clone(),
+                    expense,
+                    service_station_id,
+                    conn_addr.clone(),
+                );
 
                 admin_addr.do_send(pump_expense);
                 false
@@ -126,25 +132,32 @@ impl RegionalAdminConnectionActor {
                 pump_address,
                 expense,
                 accepted,
+                service_station_id,
             }) => {
                 if accepted {
                     fuel_info!(
-                        "✅ Received PaymentProcessed ACCEPTED from {}: pump={}, total=${}",
+                        "✅ Received PaymentProcessed ACCEPTED from {}: pump={}, total=${}, service_station={}",
                         peer_address,
                         pump_address,
-                        expense.total
+                        expense.total,
+                        service_station_id
                     );
                 } else {
                     crash_info!(
-                        "❌ Received PaymentProcessed REJECTED from {}: pump={}, total=${}",
+                        "❌ Received PaymentProcessed REJECTED from {}: pump={}, total=${}, service_station={}",
                         peer_address,
                         pump_address,
-                        expense.total
+                        expense.total,
+                        service_station_id
                     );
                 }
 
-                let payment_processed =
-                    CompanyPaymentProcessed::new(pump_address.clone(), expense, accepted);
+                let payment_processed = CompanyPaymentProcessed::new(
+                    pump_address.clone(),
+                    expense,
+                    accepted,
+                    service_station_id,
+                );
                 admin_addr.do_send(payment_processed);
                 false
             }
@@ -218,21 +231,23 @@ impl Handler<SendPaymentProcessedToPump> for RegionalAdminConnectionActor {
             let pump_address = msg.pump_address.clone();
             let expense = msg.expense.clone();
             let accepted = msg.accepted;
+            let service_station_id = msg.service_station_id.clone();
             let admin_addr = self.admin_addr.clone();
 
             let response = CompanyMessage::PaymentProcessed {
                 pump_address: pump_address.clone(),
                 expense: expense.clone(),
                 accepted,
+                service_station_id: service_station_id.clone(),
             };
 
             let fut = async move {
                 let send_result =
                     TCPProtocol::send_with_writer(&mut writer, MsgType::PaymentProcessed, &response).await;
-                (writer, send_result, pump_address, expense, accepted, admin_addr)
+                (writer, send_result, pump_address, expense, accepted, service_station_id, admin_addr)
             }
             .into_actor(self)
-            .map(|(writer, send_result, pump_address, expense, accepted, admin_addr), actor, _ctx| {
+            .map(|(writer, send_result, pump_address, expense, accepted, service_station_id, admin_addr), actor, _ctx| {
                 actor.writer = Some(writer);
 
                 match send_result {
@@ -249,17 +264,18 @@ impl Handler<SendPaymentProcessedToPump> for RegionalAdminConnectionActor {
                     }
                     Err(e) => {
                         error!(
-                            "❌ Failed to send PaymentProcessed to pump '{}': {:?}",
-                            pump_address,
+                            "❌ Failed to send PaymentProcessed to service_station '{}': {:?}",
+                            service_station_id,
                             e
                         );
                         crash_info!(
-                            "❌ ConnectionActor failed to send to pump '{}' - connection broken",
-                            pump_address
+                            "❌ ConnectionActor failed to send to service_station '{}' - connection broken",
+                            service_station_id
                         );
 
                         admin_addr.do_send(SendToPumpFailed {
                             pump_address,
+                            service_station_id,
                             msg_type: MsgType::PaymentProcessed,
                             expense,
                             accepted,
@@ -271,12 +287,13 @@ impl Handler<SendPaymentProcessedToPump> for RegionalAdminConnectionActor {
             ctx.wait(fut);
         } else {
             crash_info!(
-                "❌ ConnectionActor TCP writer not available for pump '{}' - notifying to buffer",
-                msg.pump_address
+                "❌ ConnectionActor TCP writer not available for service_station '{}' - notifying to buffer",
+                msg.service_station_id
             );
 
             self.admin_addr.do_send(SendToPumpFailed {
                 pump_address: msg.pump_address,
+                service_station_id: msg.service_station_id,
                 msg_type: MsgType::PaymentProcessed,
                 expense: msg.expense,
                 accepted: msg.accepted,

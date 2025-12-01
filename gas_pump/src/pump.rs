@@ -59,7 +59,7 @@ pub struct Pump {
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
     pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
     pub card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
-    pub card_pump_mapping: HashMap<u32, String>, // card_id -> pump_address that has the card connection
+    pub service_station_id: String,
 }
 
 impl Actor for Pump {
@@ -94,7 +94,7 @@ impl Pump {
             regional_admin_connection: None,
             pending_card_results: HashMap::new(),
             card_response_channels: HashMap::new(),
-            card_pump_mapping: HashMap::new(),
+            service_station_id: "DEFAULT_STATION".to_string(), // TODO configure via args
         }
     }
 
@@ -305,8 +305,6 @@ impl Pump {
             addr: actor_addr.clone(),
         });
 
-        actor_addr.do_send(crate::message::ConnectToRegionalAdmin);
-
         actor_addr
     }
 
@@ -511,10 +509,8 @@ impl Pump {
                 req_data.card_id
             );
 
-            // Create a channel to receive the payment response
             let (tx, rx) = tokio::sync::oneshot::channel();
 
-            // Store the channel sender so PaymentProcessedResponse can notify us
             let _ = pump_addr
                 .send(StoreCardResponseChannel {
                     card_id: req_data.card_id,
@@ -522,7 +518,6 @@ impl Pump {
                 })
                 .await;
 
-            // Wait for the payment response with a timeout (e.g., 30 seconds)
             match tokio::time::timeout(Duration::from_secs(30), rx).await {
                 Ok(Ok(payment_accepted)) => {
                     fuel_info!(
@@ -574,7 +569,6 @@ impl Pump {
                 }
             }
         } else {
-            // If we couldn't send to leader, immediately send failure
             fuel_info!(
                 "Failed to send expense to leader for card {} - sending immediate failure",
                 req_data.card_id
@@ -641,7 +635,6 @@ impl Pump {
         if let Some(leader_addr) = leader {
             fuel_info!(" Sending expense to leader: {}", leader_port.unwrap_or(0));
 
-            // Send ExpenseWithOrigin instead of plain Expense
             match leader_addr
                 .send(crate::message::ExpenseWithOrigin {
                     expense: expense.clone(),
@@ -745,7 +738,6 @@ impl Pump {
         }
     }
 
-    //TODO CHECK WHY POSITIVE WHEN NO CONECCTION TO ADMIN REGIONAL
     pub async fn send_fuel_complete(writer: &mut OwnedWriteHalf, ack: bool) -> Result<(), String> {
         let complete = GasPumpYPFMessage::FuelComplete { success: ack };
         TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &complete)
@@ -843,6 +835,14 @@ impl Pump {
     }
 
     pub fn connect_to_regional_admin(&mut self) {
+        if !self.is_leader {
+            regional_admin_info!(
+                "Pump {} is NOT a leader - skipping Regional Admin connection",
+                self.address
+            );
+            return;
+        }
+
         if self.regional_admin_connection.is_some() {
             return;
         }
@@ -863,14 +863,16 @@ impl Pump {
         };
 
         let my_address = self.address.clone();
+        let service_station_id = self.service_station_id.clone();
         let total_admins = self.regional_admin_addrs.len();
         let current_index = self.current_regional_admin_index;
 
         let province_info = self.get_province_info_for_address(&current_addr);
 
         regional_admin_info!(
-            "Pump {} attempting connection to Regional Admin for {} (attempt {}/{})",
+            "LEADER Pump {} (service_station: {}) attempting connection to Regional Admin for {} (attempt {}/{})",
             my_address,
+            service_station_id,
             province_info,
             current_index + 1,
             total_admins
@@ -888,12 +890,13 @@ impl Pump {
             {
                 Ok(Ok(mut stream)) => {
                     regional_admin_info!(
-                        "✅ Pump {} SUCCESSFULLY CONNECTED to Regional Admin for {}",
+                        "✅ LEADER Pump {} (service_station: {}) SUCCESSFULLY CONNECTED to Regional Admin for {}",
                         my_address,
+                        service_station_id,
                         province_info
                     );
 
-                    let handshake = format!("PUMP {}\n", my_address);
+                    let handshake = format!("PUMP {} {}\n", my_address, service_station_id);
                     if let Err(e) = stream.write_all(handshake.as_bytes()).await {
                         regional_admin_error!(
                             "❌ Pump {} failed to send handshake to Regional Admin: {}",
@@ -1617,12 +1620,18 @@ impl Handler<SetLeader> for Pump {
 
         if self.is_leader {
             leader_info!("I AM THE LEADER: {}", self.address);
+            leader_info!("New leader connecting to Regional Admin");
+            self.connect_to_regional_admin();
         } else {
             leader_info!(
                 "Leader is: {} (address: {:?})",
                 msg.leader_port,
                 self.leader_addr
             );
+            if self.regional_admin_connection.is_some() {
+                leader_info!("No longer leader - disconnecting from Regional Admin");
+                self.regional_admin_connection = None;
+            }
         }
 
         self.election = None;
@@ -1744,6 +1753,7 @@ impl Handler<Expense> for Pump {
         let regional_admin_connection = self.regional_admin_connection.clone();
         let pump_address = self.address.clone();
         let expense = msg.clone();
+        let service_station_id = self.service_station_id.clone();
         let addr_pumps = self.addr_pumps.clone();
         let my_id = self.get_my_id();
         let self_addr = self.self_addr.clone();
@@ -1758,6 +1768,7 @@ impl Handler<Expense> for Pump {
                 let regional_msg = RegionalAdminMessage::PumpExpense {
                     pump_address: pump_address.clone(),
                     expense: expense.clone(),
+                    service_station_id: service_station_id.clone(),
                 };
 
                 let send_msg = SendToRegionalAdmin {
@@ -1766,16 +1777,18 @@ impl Handler<Expense> for Pump {
                 };
 
                 regional_admin_info!(
-                    "Sending expense to Regional Admin: ${} for company {}",
+                    "Sending expense to Regional Admin: ${} for company {} (service_station: {})",
                     expense.total,
-                    expense.company_id
+                    expense.company_id,
+                    service_station_id
                 );
 
                 match regional_conn.send(send_msg).await {
                     Ok(_) => {
                         regional_admin_info!(
-                            "Successfully sent expense to Regional Admin: ${}",
-                            expense.total
+                            "Successfully sent expense to Regional Admin: ${} (service_station: {})",
+                            expense.total,
+                            service_station_id
                         );
                         // Response will come asynchronously via PaymentProcessedResponse
                         true
@@ -1847,12 +1860,111 @@ impl Handler<ExpenseWithOrigin> for Pump {
             msg.expense.total
         );
 
-        // Track which pump has the card connection for this card_id
-        self.card_pump_mapping
-            .insert(msg.expense.card_id, msg.originating_pump);
+        if self.should_crash_for_operation(CrashableOperation::ExpenseForwarding) {
+            crash_info!("CRASH while handling expense ${}", msg.expense.total);
+            self.simulate_crash();
+            return Box::pin(async { false });
+        }
 
-        // Forward to the regular Expense handler
-        self.handle(msg.expense, _ctx)
+        fuel_info!(
+            "Station Leader forwarding expense from pump {}: Company {}, Card {}, Total {}, Date {}",
+            msg.originating_pump,
+            msg.expense.company_id,
+            msg.expense.card_id,
+            msg.expense.total,
+            msg.expense.date
+        );
+
+        self.mailbox_expenses_lider.push_back(msg.expense.clone());
+
+        let regional_admin_connection = self.regional_admin_connection.clone();
+        let pump_address = msg.originating_pump.clone();
+        let expense = msg.expense.clone();
+        let service_station_id = self.service_station_id.clone();
+        let addr_pumps = self.addr_pumps.clone();
+        let my_id = self.get_my_id();
+        let self_addr = self.self_addr.clone();
+        let current_admin_addr = self
+            .regional_admin_addrs
+            .get(self.current_regional_admin_index)
+            .cloned();
+        let current_index = self.current_regional_admin_index;
+
+        Box::pin(async move {
+            if let Some(regional_conn) = regional_admin_connection {
+                let regional_msg = RegionalAdminMessage::PumpExpense {
+                    pump_address: pump_address.clone(),
+                    expense: expense.clone(),
+                    service_station_id: service_station_id.clone(),
+                };
+
+                let send_msg = SendToRegionalAdmin {
+                    msg_type: common::message::MsgType::PumpExpense,
+                    content: regional_msg,
+                };
+
+                regional_admin_info!(
+                    "Sending expense to Regional Admin: ${} for company {} (service_station: {}, originating_pump: {})",
+                    expense.total,
+                    expense.company_id,
+                    service_station_id,
+                    pump_address
+                );
+
+                match regional_conn.send(send_msg).await {
+                    Ok(_) => {
+                        regional_admin_info!(
+                            "Successfully sent expense to Regional Admin: ${} (service_station: {}, originating_pump: {})",
+                            expense.total,
+                            service_station_id,
+                            pump_address
+                        );
+                        true
+                    }
+                    Err(e) => {
+                        regional_admin_error!("Failed to send to Regional Admin: {}", e);
+                        regional_admin_info!("Triggering failover to next Regional Admin");
+
+                        if let (Some(self_addr), Some(failed_addr)) =
+                            (self_addr, current_admin_addr)
+                        {
+                            self_addr.do_send(TryNextRegionalAdmin {
+                                failed_address: failed_addr,
+                                regional_admin_addrs: vec![],
+                                current_index,
+                            });
+                            self_addr.do_send(DisconnectRegionalAdmin);
+                        }
+
+                        if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
+                            let confirmation = ExpenseConfirmed {
+                                pump_id: my_id,
+                                state: false,
+                            };
+                            pump_addr.do_send(confirmation);
+                        }
+
+                        false
+                    }
+                }
+            } else {
+                regional_admin_error!("No Regional Admin connection available for leader pump");
+
+                if let Some(self_addr) = self_addr {
+                    self_addr.do_send(crate::message::ConnectToRegionalAdmin);
+                }
+
+                if let Some(pump_addr) = addr_pumps.get(&expense.company_id) {
+                    let confirmation = ExpenseConfirmed {
+                        pump_id: my_id,
+                        state: false,
+                    };
+                    pump_addr.do_send(confirmation);
+                }
+
+                false
+            }
+        })
     }
 }
 
@@ -2005,13 +2117,14 @@ impl PumpRegionalAdminConnection {
                         match msg_type_result {
                             Ok(MsgType::PaymentProcessed) => {
                                 match TCPProtocol::receive_msg_from_reader::<common::message::CompanyMessage>(&mut reader).await {
-                                    Ok(common::message::CompanyMessage::PaymentProcessed { accepted, expense, .. }) => {
+                                    Ok(common::message::CompanyMessage::PaymentProcessed { accepted, expense, pump_address, .. }) => {
                                         regional_admin_info!(
-                                            "✅ Pump received PaymentProcessed from Regional Admin: accepted={}, total=${}",
+                                            "✅ Pump received PaymentProcessed from Regional Admin: accepted={}, total=${}, pump_address={}",
                                             accepted,
-                                            expense.total
+                                            expense.total,
+                                            pump_address
                                         );
-                                        pump_addr_clone.do_send(PaymentProcessedResponse { accepted, expense });
+                                        pump_addr_clone.do_send(PaymentProcessedResponse { accepted, expense, pump_address });
                                     }
                                     Err(e) => {
                                         regional_admin_error!(
@@ -2166,13 +2279,15 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
         _ctx: &mut Self::Context,
     ) -> Self::Result {
         regional_admin_info!(
-            "✅ Pump received PaymentProcessed response: accepted={}, total=${}, card_id={}",
+            "✅ Pump {} received PaymentProcessed response: accepted={}, total=${}, card_id={}, target_pump={}",
+            self.address,
             msg.accepted,
             msg.expense.total,
-            msg.expense.card_id
+            msg.expense.card_id,
+            msg.pump_address
         );
 
-        // Check if this pump has the card connection
+        // Check if this pump has the card connection (direct channel)
         if let Some(sender) = self.card_response_channels.remove(&msg.expense.card_id) {
             fuel_info!(
                 "Sending payment result to waiting card {}: success={}",
@@ -2180,7 +2295,6 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
                 msg.accepted
             );
 
-            // Send the result through the channel
             if sender.send(msg.accepted).is_err() {
                 error!(
                     "Failed to send payment result to card {} - channel closed, storing as pending",
@@ -2197,43 +2311,72 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
                     msg.expense.card_id
                 );
             }
-        } else if let Some(pump_address) = self.card_pump_mapping.remove(&msg.expense.card_id) {
-            // This is the leader - forward to the pump that has the card connection
-            regional_admin_info!(
-                "Leader forwarding PaymentProcessed to pump {} that has card {} connection",
-                pump_address,
-                msg.expense.card_id
-            );
+        } else {
+            if msg.pump_address == self.address {
+                regional_admin_error!(
+                    "Received PaymentProcessed for card {} but no response channel found (card may have disconnected)",
+                    msg.expense.card_id
+                );
+                let pending_response = GasPumpYPFMessage::FuelComplete {
+                    success: msg.accepted,
+                };
+                self.pending_card_results
+                    .insert(msg.expense.card_id, (pending_response, String::new()));
+                fuel_info!(
+                    "Stored pending result for card {} - no active channel",
+                    msg.expense.card_id
+                );
+            } else {
+                regional_admin_info!(
+                    "Leader forwarding PaymentProcessed to pump {} for card {}",
+                    msg.pump_address,
+                    msg.expense.card_id
+                );
 
-            // Extract port from address like "127.0.0.1:9001" -> 9001
-            #[allow(clippy::collapsible_if)]
-            if let Some(port_str) = pump_address.rsplit(':').next() {
-                if let Ok(port) = port_str.parse::<u32>() {
-                    if let Some(pump_addr) = self.addr_pumps.get(&port) {
-                        pump_addr.do_send(msg.clone());
+                #[allow(clippy::collapsible_if)]
+                if let Some(port_str) = msg.pump_address.rsplit(':').next() {
+                    if let Ok(port) = port_str.parse::<u32>() {
+                        if let Some(pump_addr) = self.addr_pumps.get(&port) {
+                            pump_addr.do_send(msg.clone());
+                            fuel_info!(
+                                "✅ Successfully forwarded PaymentProcessed to pump {}",
+                                msg.pump_address
+                            );
+                        } else {
+                            regional_admin_error!(
+                                "Failed to find pump with port {} to forward PaymentProcessed",
+                                port
+                            );
+                            let pending_response = GasPumpYPFMessage::FuelComplete {
+                                success: msg.accepted,
+                            };
+                            self.pending_card_results
+                                .insert(msg.expense.card_id, (pending_response, String::new()));
+                            fuel_info!(
+                                "Stored pending result for card {} - pump not found",
+                                msg.expense.card_id
+                            );
+                        }
                     } else {
                         regional_admin_error!(
-                            "Failed to find pump with port {} to forward PaymentProcessed",
-                            port
+                            "Failed to parse port from pump_address: {}",
+                            msg.pump_address
                         );
+                        let pending_response = GasPumpYPFMessage::FuelComplete {
+                            success: msg.accepted,
+                        };
+                        self.pending_card_results
+                            .insert(msg.expense.card_id, (pending_response, String::new()));
                     }
+                } else {
+                    regional_admin_error!("Invalid pump_address format: {}", msg.pump_address);
+                    let pending_response = GasPumpYPFMessage::FuelComplete {
+                        success: msg.accepted,
+                    };
+                    self.pending_card_results
+                        .insert(msg.expense.card_id, (pending_response, String::new()));
                 }
             }
-        } else {
-            regional_admin_info!(
-                "⚠️ No waiting channel or pump mapping found for card_id {} - card may have timed out or disconnected, storing as pending",
-                msg.expense.card_id
-            );
-
-            let pending_response = GasPumpYPFMessage::FuelComplete {
-                success: msg.accepted,
-            };
-            self.pending_card_results
-                .insert(msg.expense.card_id, (pending_response, String::new()));
-            fuel_info!(
-                "Stored pending result for card {} - will be delivered on reconnection",
-                msg.expense.card_id
-            );
         }
     }
 }
