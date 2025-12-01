@@ -265,6 +265,7 @@ dependencies = [
  "actix",
  "actix-rt",
  "actix_async_handler",
+ "colored",
  "common",
  "env_logger 0.10.2",
  "log",
@@ -418,6 +419,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-macros 1.8.2",
+ "tokio-util",
 ]
 
 [[package]]

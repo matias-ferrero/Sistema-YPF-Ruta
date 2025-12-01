@@ -254,6 +254,7 @@ impl RegionalAdmin {
         let pumps_with_pending: Vec<String> = self.pending_messages.keys().cloned().collect();
 
         for pump_address in pumps_with_pending {
+            #[allow(clippy::collapsible_if)]
             if let Some(pump_conn_actor) = self.pump_connections.get(&pump_address) {
                 if let Some(pending_msgs) = self.pending_messages.remove(&pump_address) {
                     fuel_info!(
@@ -280,6 +281,7 @@ impl RegionalAdmin {
     }
 
     fn buffer_msg(&mut self, address: &str, pending_msg: PendingMessage) {
+        #[allow(clippy::unwrap_or_default)]
         self.pending_messages
             .entry(address.to_string())
             .or_insert_with(Vec::new)

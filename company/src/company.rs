@@ -250,15 +250,25 @@ impl CompanyHandler {
                         addr.do_send(ChargeBalance { amount });
                     }
 
-                    MsgType::CheckLimit => {
-                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
-                        addr.do_send(CheckLimit { card_id });
-                    }
-
-                    MsgType::EstablishCarBalance => {
+                    MsgType::RegisterNewCard => {
                         let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
                         let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
-                        addr.do_send(EstablishCarBalance { card_id, amount });
+                        addr.do_send(RegisterNewCard { card_id, amount });
+                    }
+
+                    MsgType::CheckCardLimit => {
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        addr.do_send(CheckCardLimit { card_id });
+                    }
+
+                    MsgType::EstablishCardBalance => {
+                        let card_id = payload["card_id"].as_str().unwrap_or("").to_string();
+                        let amount = payload["amount"].as_u64().unwrap_or(0) as u32;
+                        addr.do_send(EstablishCardBalance { card_id, amount });
+                    }
+
+                    MsgType::CheckAllCards => {
+                        addr.do_send(CheckAllCards);
                     }
 
                     MsgType::CheckExpenses => {
@@ -282,17 +292,15 @@ impl CompanyHandler {
         msg_type: MsgType,
         payload: &T,
     ) {
-        let serialized = match serde_json::to_string(payload) {
-            Ok(s) => s,
-            Err(e) => {
-                company_error!("serialize error: {}", e);
-                return;
-            }
-        };
-
         if let Some(mut writer) = self.writer.take() {
+            let payload_owned = serde_json::to_value(payload).unwrap_or_else(|e| {
+                company_error!("Failed to serialize payload: {}", e);
+                serde_json::json!({ "error": "serialization failed" })
+            });
+
             let fut = async move {
-                let res = TCPProtocol::send_with_writer(&mut writer, msg_type, &serialized).await;
+                let res =
+                    TCPProtocol::send_with_writer(&mut writer, msg_type, &payload_owned).await;
                 (writer, res)
             }
             .into_actor(self)
@@ -309,10 +317,10 @@ impl CompanyHandler {
 
     pub fn add_balance(&mut self, amount: u32) -> Result<u32, String> {
         company_info!(
-            "[CompanyHandler {}] Agregando saldo: {}. Saldo previo: {}",
+            "[CompanyHandler {}] Current balance: {}. Adding: {}",
             self.company_id,
-            amount,
-            self.balance
+            self.balance,
+            amount
         );
         self.balance += amount;
 
@@ -320,12 +328,43 @@ impl CompanyHandler {
         Ok(self.balance)
     }
 
+    pub fn create_new_card(&mut self, card_id: u32, initial_balance: u32) -> Result<u32, String> {
+        if self.cards.contains_key(&card_id) {
+            return Err(format!("Card ID {} already exists", card_id));
+        }
+
+        if self.balance < initial_balance {
+            return Err(format!(
+                "Cannot create card with initial balance: {}. Company balance is: {}",
+                initial_balance, self.balance
+            ));
+        }
+
+        company_info!(
+            "[CompanyHandler {}] Registering new Card ID {} with initial balance: {}",
+            self.company_id,
+            card_id,
+            initial_balance
+        );
+
+        self.cards.insert(
+            card_id,
+            Card {
+                saldo_actual: initial_balance,
+                gastos_recientes: Vec::new(),
+            },
+        );
+
+        self.persist_state();
+        Ok(initial_balance)
+    }
+
     pub fn get_card_limit(&self, card_id: u32) -> Result<u32, String> {
         match self.cards.get(&card_id) {
             Some(card) => Ok(card.saldo_actual),
 
             None => {
-                let error_msg = format!("Tarjeta ID {} no encontrada.", card_id);
+                let error_msg = format!("Card ID {} not found.", card_id);
                 Err(error_msg)
             }
         }
@@ -345,12 +384,19 @@ impl CompanyHandler {
 
             None => {
                 let error_msg = format!(
-                    "Tarjeta ID {} no encontrada. No se pudo actualizar el saldo.",
+                    "Card ID {} not found. Could not update the balance!",
                     card_id
                 );
                 Err(error_msg)
             }
         }
+    }
+
+    pub fn get_all_cards(&self) -> Vec<(u32, Card)> {
+        self.cards
+            .iter()
+            .map(|(card_id, card)| (*card_id, card.clone()))
+            .collect()
     }
 
     pub fn get_all_expenses(&self) -> Vec<Expense> {
@@ -368,46 +414,49 @@ impl CompanyHandler {
         let amount = new_gasto.total;
 
         company_info!(
-            "[CompanyHandler {}] → Expense received: card_id={}, total={}, date={}",
+            "[CompanyHandler {}] Expense received: card_id={}, total={}, date={}",
             self.company_id,
             new_gasto.card_id,
             amount,
             new_gasto.date
         );
         company_debug!(
-            "[CompanyHandler {}] Previous state: total_balance={}, registered_cards={}",
+            "[CompanyHandler {}] Current state: global_balance={}, registered_cards={}",
             self.company_id,
             self.balance,
             self.cards.len()
         );
 
-        if amount == 0 || amount > self.balance {
-            return Err(format!("Amount of transaction invalid: {}", amount));
+        if amount == 0 {
+            return Err(format!("Amount of transaction invalid (zero): {}", amount));
         }
 
         // if card is not registered, register it automatically
         let card = self.cards.entry(new_gasto.card_id).or_insert_with(|| {
             company_info!(
-                "[CompanyHandler {}] → Card {} not found. Registering new card...",
+                "[CompanyHandler {}] → Card ID {} not found. Registering new card...",
                 self.company_id,
                 new_gasto.card_id
             );
+            // design decision: init balance will be 10% of global balance
+            let initial_balance = (self.balance as f32 * 0.10).floor() as u32;
             Card {
-                saldo_actual: self.balance, // o 0, según lógica
+                saldo_actual: initial_balance,
                 gastos_recientes: Vec::new(),
             }
         });
 
         company_debug!(
-            "[CompanyHandler {}] Previous state of Card {}: actual_balance={}",
+            "[CompanyHandler {}] Current state of Card ID {}: actual_balance={}",
             self.company_id,
             new_gasto.card_id,
             card.saldo_actual
         );
 
+        // check per-card limit first
         if card.saldo_actual < amount {
-            company_debug!(
-                "[CompanyHandler {}] Limit reached in Card {}: balance={}, price={}",
+            company_info!(
+                "[CompanyHandler {}] Limit reached in Card ID {}: card_balance={}, price={}",
                 self.company_id,
                 new_gasto.card_id,
                 card.saldo_actual,
@@ -415,8 +464,22 @@ impl CompanyHandler {
             );
 
             return Err(format!(
-                "Limit reached! You can't spend more than {} !",
-                card.saldo_actual
+                "Limit reached! Card ID {} has only {} available (requested {}).",
+                new_gasto.card_id, card.saldo_actual, amount
+            ));
+        }
+
+        // check company global balance
+        if self.balance < amount {
+            company_debug!(
+                "[CompanyHandler {}] Company global balance insufficient: global_balance={}, price={}",
+                self.company_id,
+                self.balance,
+                amount
+            );
+            return Err(format!(
+                "Company global balance insufficient: company_balance={}, requested={}",
+                self.balance, amount
             ));
         }
 
@@ -424,8 +487,8 @@ impl CompanyHandler {
         self.balance -= amount;
         card.gastos_recientes.push(new_gasto);
 
-        company_debug!(
-            "[CompanyHandler {}] Final state after transaction: total_balance={}, card_balance={}",
+        company_info!(
+            "[CompanyHandler {}] Final state after transaction: global_balance={}, card_balance={}",
             self.company_id,
             self.balance,
             card.saldo_actual
@@ -494,7 +557,7 @@ impl Handler<ChargeBalance> for CompanyHandler {
             Ok(new) => new,
             Err(e) => {
                 company_error!(
-                    "[CompanyHandler {}] Error en add_balance: {}",
+                    "[CompanyHandler {}] Error in add_balance: {}",
                     self.company_id,
                     e
                 );
@@ -508,10 +571,31 @@ impl Handler<ChargeBalance> for CompanyHandler {
     }
 }
 
-impl Handler<CheckLimit> for CompanyHandler {
+impl Handler<RegisterNewCard> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: CheckLimit, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: RegisterNewCard, ctx: &mut Self::Context) {
+        let id = msg.card_id.parse::<u32>().unwrap_or(0);
+        let res = self.create_new_card(id, msg.amount);
+
+        let payload = match res {
+            Ok(init_balance) => serde_json::json!({
+                "tarjeta_id": id,
+                "saldo_inicial": init_balance
+            }),
+            Err(err_msg) => serde_json::json!({
+                "error": err_msg
+            }),
+        };
+
+        self.send_msg(ctx, MsgType::RegisterNewCard, &payload);
+    }
+}
+
+impl Handler<CheckCardLimit> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: CheckCardLimit, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.get_card_limit(id);
 
@@ -525,14 +609,14 @@ impl Handler<CheckLimit> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::CheckLimit, &payload);
+        self.send_msg(ctx, MsgType::CheckCardLimit, &payload);
     }
 }
 
-impl Handler<EstablishCarBalance> for CompanyHandler {
+impl Handler<EstablishCardBalance> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, msg: EstablishCarBalance, ctx: &mut Self::Context) {
+    fn handle(&mut self, msg: EstablishCardBalance, ctx: &mut Self::Context) {
         let id = msg.card_id.parse::<u32>().unwrap_or(0);
         let res = self.set_card_limit(id, msg.amount);
 
@@ -546,7 +630,32 @@ impl Handler<EstablishCarBalance> for CompanyHandler {
             }),
         };
 
-        self.send_msg(ctx, MsgType::EstablishCarBalance, &payload);
+        self.send_msg(ctx, MsgType::EstablishCardBalance, &payload);
+    }
+}
+
+impl Handler<CheckAllCards> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, _msg: CheckAllCards, ctx: &mut Self::Context) {
+        let tarjetas: Vec<_> = self
+            .get_all_cards()
+            .into_iter()
+            .map(|(card_id, card)| {
+                serde_json::json!({
+                    "card_id": card_id,
+                    "saldo_actual": card.saldo_actual,
+                    "gastos_recientes": card.gastos_recientes.len()
+                })
+            })
+            .collect();
+
+        let payload = serde_json::json!({
+            "cantidad_tarjetas": tarjetas.len(),
+            "tarjetas": tarjetas
+        });
+
+        self.send_msg(ctx, MsgType::CheckAllCards, &payload);
     }
 }
 
@@ -647,7 +756,7 @@ impl Handler<PaymentProcessedAck> for CompanyHandler {
 
         if let Some(confirmation) = self.pending_confirmations.remove(&key) {
             company_info!(
-                "[CompanyHandler {}] ✅ Received ACK for pending confirmation: key={}, pump={}, expense_total={}, retry_count={}",
+                "[CompanyHandler {}] Received ACK for pending confirmation: key={}, pump={}, expense_total={}, retry_count={}",
                 self.company_id,
                 key,
                 msg.pump_address,
@@ -673,7 +782,7 @@ impl Handler<StoreRegionalAdminHandler> for CompanyHandler {
 
     fn handle(&mut self, msg: StoreRegionalAdminHandler, _ctx: &mut Self::Context) -> Self::Result {
         company_info!(
-            "[CompanyHandler {}] 🔗 Storing RegionalAdminHandler for regional_admin_id={}",
+            "[CompanyHandler {}] Storing RegionalAdminHandler for regional_admin_id={}",
             self.company_id,
             msg.regional_admin_id
         );

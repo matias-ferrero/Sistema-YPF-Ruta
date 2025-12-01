@@ -17,10 +17,12 @@ pub enum MsgType {
     PaymentProcessedAck = 7,
     AskTotalBalance = 10,
     ChargeBalance = 11,
-    CheckLimit = 12,
-    EstablishCarBalance = 13,
-    CheckExpenses = 14,
-    GetPendingCardResult = 15,
+    RegisterNewCard = 12,
+    CheckCardLimit = 13,
+    EstablishCardBalance = 14,
+    CheckAllCards = 15,
+    CheckExpenses = 16,
+    GetPendingCardResult = 17,
 }
 
 impl MsgType {
@@ -37,10 +39,12 @@ impl MsgType {
             7 => Ok(MsgType::PaymentProcessedAck),
             10 => Ok(MsgType::AskTotalBalance),
             11 => Ok(MsgType::ChargeBalance),
-            12 => Ok(MsgType::CheckLimit),
-            13 => Ok(MsgType::EstablishCarBalance),
-            14 => Ok(MsgType::CheckExpenses),
-            15 => Ok(MsgType::GetPendingCardResult),
+            12 => Ok(MsgType::RegisterNewCard),
+            13 => Ok(MsgType::CheckCardLimit),
+            14 => Ok(MsgType::EstablishCardBalance),
+            15 => Ok(MsgType::CheckAllCards),
+            16 => Ok(MsgType::CheckExpenses),
+            17 => Ok(MsgType::GetPendingCardResult),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -241,17 +245,30 @@ pub struct ChargeBalance {
 #[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
-pub struct CheckLimit {
+pub struct RegisterNewCard {
+    pub card_id: String,
+    pub amount: u32,
+}
+
+#[allow(dead_code)]
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct CheckCardLimit {
     pub card_id: String,
 }
 
 #[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
-pub struct EstablishCarBalance {
+pub struct EstablishCardBalance {
     pub card_id: String,
     pub amount: u32,
 }
+
+#[allow(dead_code)]
+#[derive(Message, Clone, Serialize, Deserialize)]
+#[rtype(result = "()")]
+pub struct CheckAllCards;
 
 #[allow(dead_code)]
 #[derive(Message, Clone, Serialize, Deserialize)]

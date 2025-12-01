@@ -94,7 +94,7 @@ impl RegionalAdminHandler {
             loop {
                 tokio::select! {
                     _ = cancel_token.cancelled() => {
-                        regional_admin_debug!("RegionalHandler reader task cancelled gracefully");
+                        regional_admin_debug!("RegionalAdminHandler reader task cancelled gracefully");
                         break;
                     }
 
@@ -145,7 +145,7 @@ impl RegionalAdminHandler {
                     }
                 }
             }
-            regional_admin_debug!("RegionalHandler TCP reader task terminated");
+            regional_admin_debug!("RegionalAdminHandler TCP reader task terminated");
         });
     }
 
@@ -177,7 +177,10 @@ impl Actor for RegionalAdminHandler {
     type Context = Context<Self>;
 
     fn started(&mut self, ctx: &mut Self::Context) {
-        regional_admin_info!("[CompanyHandler {}] Actor started.", self.reg_admin_id);
+        regional_admin_info!(
+            "[RegionalAdminHandler {}] Actor started.",
+            self.reg_admin_id
+        );
 
         let cancel_token = CancellationToken::new();
         self.reader_task_cancel_token = Some(cancel_token.clone());
@@ -209,7 +212,7 @@ impl Handler<Disconnect> for RegionalAdminHandler {
 
     fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
         regional_admin_debug!(
-            "[RegionalHandler {}] RegionalAdmin disconnected! Cerrando actor...",
+            "[RegionalAdminHandler {}] RegionalAdmin disconnected! Cerrando actor...",
             self.reg_admin_id
         );
         ctx.stop();
