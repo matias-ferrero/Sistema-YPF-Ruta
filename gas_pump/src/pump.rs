@@ -2206,6 +2206,7 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
             );
 
             // Extract port from address like "127.0.0.1:9001" -> 9001
+            #[allow(clippy::collapsible_if)]
             if let Some(port_str) = pump_address.rsplit(':').next() {
                 if let Ok(port) = port_str.parse::<u32>() {
                     if let Some(pump_addr) = self.addr_pumps.get(&port) {

@@ -756,7 +756,7 @@ impl Handler<PaymentProcessedAck> for CompanyHandler {
 
         if let Some(confirmation) = self.pending_confirmations.remove(&key) {
             company_info!(
-                "[CompanyHandler {}] ✅ Received ACK for pending confirmation: key={}, pump={}, expense_total={}, retry_count={}",
+                "[CompanyHandler {}] Received ACK for pending confirmation: key={}, pump={}, expense_total={}, retry_count={}",
                 self.company_id,
                 key,
                 msg.pump_address,
@@ -782,7 +782,7 @@ impl Handler<StoreRegionalAdminHandler> for CompanyHandler {
 
     fn handle(&mut self, msg: StoreRegionalAdminHandler, _ctx: &mut Self::Context) -> Self::Result {
         company_info!(
-            "[CompanyHandler {}] 🔗 Storing RegionalAdminHandler for regional_admin_id={}",
+            "[CompanyHandler {}] Storing RegionalAdminHandler for regional_admin_id={}",
             self.company_id,
             msg.regional_admin_id
         );

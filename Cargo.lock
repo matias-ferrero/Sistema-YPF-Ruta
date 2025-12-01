@@ -419,6 +419,7 @@ dependencies = [
  "serde_json",
  "tokio",
  "tokio-macros 1.8.2",
+ "tokio-util",
 ]
 
 [[package]]
