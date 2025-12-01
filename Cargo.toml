@@ -7,5 +7,5 @@ members = [
     "gas_pump",
     "company_admin",
     "regional_admin",
-    "integration-tests",
+    "tests",
 ]
