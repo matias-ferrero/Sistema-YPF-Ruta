@@ -1144,6 +1144,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "system_load"
+version = "0.1.0"
+dependencies = [
+ "actix",
+ "card",
+ "colored",
+ "common",
+ "company",
+ "env_logger 0.10.2",
+ "gas_pump",
+ "log",
+ "regional_admin",
+ "tokio",
+]
+
+[[package]]
 name = "termcolor"
 version = "1.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1165,6 +1181,7 @@ dependencies = [
  "gas_pump",
  "log",
  "regional_admin",
+ "system_load",
  "tokio",
 ]
 

@@ -135,7 +135,8 @@ impl TestNetwork {
 pub mod bully_tests;
 pub mod expense_tests;
 pub mod integration_tests;
-pub mod pending_results_test; // Add this line
+pub mod pending_results_test;
+pub mod performance_tests;
 
 pub fn add(left: u64, right: u64) -> u64 {
     left + right

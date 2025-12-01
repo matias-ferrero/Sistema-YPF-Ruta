@@ -15,6 +15,7 @@ card = { path = "../card" }
 company = { path = "../company" }
 gas_pump = { path = "../gas_pump" }
 regional_admin = { path = "../regional_admin" }
+system_load = { path = "../system_load" }
 
 [lib]
 name = "integration_tests"
