@@ -1,9 +1,11 @@
 #[allow(unused_imports)]
 use crate::*;
 #[allow(unused_imports)]
-use common::{performance_debug, performance_error, performance_info};
-
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, REGIONAL_ADMIN_PORT};
+#[allow(unused_imports)]
+use common::{performance_debug, performance_error, performance_info};
+#[allow(dead_code)]
+const NUM_REGIONAL_ADMINS: u32 = 16;
 use std::net::TcpStream;
 use std::time::Duration;
 
@@ -35,28 +37,26 @@ fn test_system_load() {
         .filter_level(log::LevelFilter::Info)
         .try_init();
 
-    // let output = std::process::Command::new("cargo")
-    //     .arg("run")
-    //     .arg("--package")
-    //     .arg("system_load")
-    //     .output()
-    //     .expect("❌ Fallo al ejecutar el binario de carga 'system_load'.");
+    performance_info!("Iniciando servidor");
 
     let mut server_process = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
         .arg("company")
         .spawn()
-        .expect("❌ Error al iniciar el programa servidor 'company'.");
+        .expect("❌ Error al iniciar el Servidor.");
 
     match wait_for_server_ready(COMPANY_LEADER_PORT as u32) {
         Ok(()) => {
             performance_info!("✅ Servidor levantado.");
         }
         Err(e) => {
+            // Sleep para probar casos de error.
+            std::thread::sleep(Duration::from_secs(10));
+
             server_process
                 .kill()
-                .expect("❌ Fallo al levantar el servidor 'company'.");
+                .expect("❌ Error al cerrar el Servidor.");
             performance_error!("❌ Fallo de sincronización: {}", e);
             panic!("❌ No se pudo iniciar el servidor.");
         }
@@ -65,45 +65,69 @@ fn test_system_load() {
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Servidor 'company' en línea.");
 
-    let mut regional_admin = std::process::Command::new("cargo")
-        .arg("run")
-        .arg("--package")
-        .arg("regional_admin")
-        .arg("--")
-        .arg("0")
-        .spawn()
-        .expect("❌ Error al iniciar el Admin Regional.");
+    let mut regional_admins: Vec<std::process::Child> =
+        Vec::with_capacity(NUM_REGIONAL_ADMINS as usize);
 
-    match wait_for_server_ready(REGIONAL_ADMIN_PORT + 1) {
-        Ok(()) => {
-            performance_info!("✅ Admin Regional levantado.");
-        }
-        Err(e) => {
-            regional_admin
-                .kill()
-                .expect("❌ Fallo al levantar Admin Regional.");
+    for id in 0..NUM_REGIONAL_ADMINS {
+        let current_port = REGIONAL_ADMIN_PORT + id + 1;
+        let id_str = id.to_string();
 
-            server_process
-                .kill()
-                .expect("❌ Fallo al levantar Admin Regional.");
+        performance_info!(
+            "Iniciando Admin Regional {} en puerto {}.",
+            id,
+            current_port
+        );
 
-            performance_error!("❌ Fallo de sincronización: {}", e);
-            panic!("❌ No se pudo conectar el Admin Regional con el Servidor.");
-        }
-    };
+        let admin_process = std::process::Command::new("cargo")
+            .arg("run")
+            .arg("--package")
+            .arg("regional_admin")
+            .arg("--")
+            .arg(id_str)
+            .spawn()
+            .expect("❌ Error al iniciar el Admin Regional.");
+
+        match wait_for_server_ready(current_port) {
+            Ok(()) => {
+                performance_info!("✅ Admin Regional {} levantado y conectado.", id);
+                regional_admins.push(admin_process);
+            }
+            Err(e) => {
+                // Sleep para probar casos de error.
+                std::thread::sleep(Duration::from_secs(10));
+
+                for mut admin in regional_admins {
+                    admin.kill().expect("❌ Error al cerrar un Admin Regional.");
+                }
+
+                server_process
+                    .kill()
+                    .expect("❌ Error al cerrar el Servidor.");
+
+                performance_error!(
+                    "❌ Fallo de sincronización del Admin Regional {}: {}",
+                    id,
+                    e
+                );
+                panic!(
+                    "❌ Fallo en el setup. No se pudo iniciar el Admin Regional {}.",
+                    id
+                );
+            }
+        };
+    }
 
     std::thread::sleep(Duration::from_secs(3));
-    performance_info!("✅ Admin Regional levantado.");
+    performance_info!(
+        "✅ Los {} Administradores Regionales están en línea.",
+        NUM_REGIONAL_ADMINS
+    );
 
-    regional_admin.kill().expect("Cerrando Admin Regional.");
+    for mut admin in regional_admins {
+        admin.kill().expect("Cerrando Admin Regional.");
+    }
 
     server_process.kill().expect("Cerrando Servidor.");
-
-    // assert!(
-    //     output.status.success(),
-    //     "La prueba de carga falló. Salida de system_load: {:?}",
-    //     output
-    // );
 
     performance_info!("🎉 Prueba de carga básica finalizada con éxito.");
 }
