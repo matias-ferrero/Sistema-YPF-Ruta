@@ -4,12 +4,17 @@ use crate::*;
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT};
 #[allow(unused_imports)]
 use common::{performance_debug, performance_error, performance_info};
-#[allow(dead_code)]
-const NUM_REGIONAL_ADMINS: u32 = 16;
+#[allow(unused_imports)]
 use std::io::Write;
 use std::net::TcpStream;
+#[allow(unused_imports)]
 use std::process::Stdio;
 use std::time::Duration;
+
+#[allow(dead_code)]
+const CANT_REGIONAL_ADMINS: u32 = 16;
+#[allow(dead_code)]
+const CANT_COMPANYS: u32 = 10;
 
 pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
     let addr = format!("{}:{}", LOCALHOST, port);
@@ -70,9 +75,9 @@ fn test_system_load() {
     performance_info!("Iniciando Administradores Regionales...");
 
     let mut regional_admins: Vec<std::process::Child> =
-        Vec::with_capacity(NUM_REGIONAL_ADMINS as usize);
+        Vec::with_capacity(CANT_REGIONAL_ADMINS as usize);
 
-    for id in 0..NUM_REGIONAL_ADMINS {
+    for id in 0..CANT_REGIONAL_ADMINS {
         let current_port = REGIONAL_ADMIN_PORT + id + 1;
         let id_str = id.to_string();
 
@@ -124,7 +129,7 @@ fn test_system_load() {
     std::thread::sleep(Duration::from_secs(3));
     performance_info!(
         "✅ Los {} Administradores Regionales están levantados.",
-        NUM_REGIONAL_ADMINS
+        CANT_REGIONAL_ADMINS
     );
 
     performance_info!("Iniciando Surtidor...");
@@ -187,7 +192,7 @@ fn test_system_load() {
         .take()
         .expect("Fallo al obtener stdin de la Tarjeta.");
 
-    let mock_input = "no\n0\n";
+    let mock_input = "no\n10\n";
 
     stdin
         .write_all(mock_input.as_bytes())
