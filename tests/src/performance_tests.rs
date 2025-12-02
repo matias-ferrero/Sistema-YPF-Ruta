@@ -1,7 +1,7 @@
 #[allow(unused_imports)]
 use crate::*;
 #[allow(unused_imports)]
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, REGIONAL_ADMIN_PORT};
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT};
 #[allow(unused_imports)]
 use common::{performance_debug, performance_error, performance_info};
 #[allow(dead_code)]
@@ -63,7 +63,9 @@ fn test_system_load() {
     };
 
     std::thread::sleep(Duration::from_secs(3));
-    performance_info!("✅ Servidor 'company' en línea.");
+    performance_info!("✅ Servidor levantado.");
+
+    performance_info!("Iniciando Administradores Regionales...");
 
     let mut regional_admins: Vec<std::process::Child> =
         Vec::with_capacity(NUM_REGIONAL_ADMINS as usize);
@@ -78,7 +80,7 @@ fn test_system_load() {
             current_port
         );
 
-        let admin_process = std::process::Command::new("cargo")
+        let regional_admin_process = std::process::Command::new("cargo")
             .arg("run")
             .arg("--package")
             .arg("regional_admin")
@@ -90,7 +92,7 @@ fn test_system_load() {
         match wait_for_server_ready(current_port) {
             Ok(()) => {
                 performance_info!("✅ Admin Regional {} levantado y conectado.", id);
-                regional_admins.push(admin_process);
+                regional_admins.push(regional_admin_process);
             }
             Err(e) => {
                 // Sleep para probar casos de error.
@@ -123,11 +125,54 @@ fn test_system_load() {
         NUM_REGIONAL_ADMINS
     );
 
+    performance_info!("Iniciando Surtidor...");
+
+    let mut pump = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("gas_pump")
+        .arg("--")
+        .arg("10")
+        .arg("--province")
+        .arg("0")
+        .spawn()
+        .expect("❌ Error al iniciar un Surtidor.");
+
+    match wait_for_server_ready(PUMP_BASE_PORT + 1) {
+        Ok(()) => {
+            performance_info!("✅ Surtidor levantado.");
+        }
+        Err(e) => {
+            // Sleep para probar casos de error.
+            std::thread::sleep(Duration::from_secs(10));
+
+            pump.kill().expect("❌ Error al cerrar un Surtidor.");
+
+            for mut admin in regional_admins {
+                admin.kill().expect("❌ Error al cerrar un Admin Regional.");
+            }
+
+            server_process
+                .kill()
+                .expect("❌ Error al cerrar el Servidor.");
+
+            performance_error!("❌ Fallo de sincronización: {}", e);
+            panic!("❌ No se pudo iniciar el Surtidor.");
+        }
+    };
+
+    performance_info!("Cerrando el Sistema YPF...");
+
+    pump.kill().expect("❌ Error al cerrar un Surtidor.");
+
+    //cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province>
     for mut admin in regional_admins {
-        admin.kill().expect("Cerrando Admin Regional.");
+        admin.kill().expect("❌ Error al cerrar un Admin Regional.");
     }
 
-    server_process.kill().expect("Cerrando Servidor.");
+    server_process
+        .kill()
+        .expect("❌ Error al cerrar el Servidor.");
 
-    performance_info!("🎉 Prueba de carga básica finalizada con éxito.");
+    performance_info!("Prueba de performance finalizada exitosamente!");
 }
