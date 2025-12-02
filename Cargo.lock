@@ -506,22 +506,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "integration-tests"
-version = "0.1.0"
-dependencies = [
- "actix",
- "card",
- "colored",
- "common",
- "company",
- "env_logger 0.10.2",
- "gas_pump",
- "log",
- "regional_admin",
- "tokio",
-]
-
-[[package]]
 name = "is-terminal"
 version = "0.4.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"

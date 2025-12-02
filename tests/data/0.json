@@ -1,0 +1,10 @@
+{
+  "balance": 500000,
+  "cards": {
+    "1": {
+      "saldo_actual": 50000,
+      "gastos_recientes": []
+    }
+  },
+  "pending_confirmations": {}
+}
