@@ -6,6 +6,7 @@ use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, PUMP_BASE_PORT, REGIONAL
 use common::{performance_debug, performance_error, performance_info};
 #[allow(dead_code)]
 const NUM_REGIONAL_ADMINS: u32 = 16;
+use std::io::Write;
 use std::net::TcpStream;
 use std::process::Stdio;
 use std::time::Duration;
@@ -174,14 +175,28 @@ fn test_system_load() {
         .arg("--")
         .arg("0")
         .arg("1")
+        .stdin(Stdio::piped())
         .spawn()
         .expect("❌ Error al iniciar un Surtidor.");
 
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Tarjeta levantada.");
 
+    let mut stdin = card
+        .stdin
+        .take()
+        .expect("Fallo al obtener stdin de la Tarjeta.");
+
+    let mock_input = "no\n0\n";
+
+    stdin
+        .write_all(mock_input.as_bytes())
+        .expect("Fallo al escribir la entrada mockeada.");
+
+    drop(stdin);
+
     performance_info!("Simulando carga en el sistema...");
-    std::thread::sleep(Duration::from_secs(5));
+    std::thread::sleep(Duration::from_secs(30));
 
     performance_info!("Cerrando el Sistema YPF...");
 
@@ -189,7 +204,6 @@ fn test_system_load() {
 
     pump.kill().expect("❌ Error al cerrar un Surtidor.");
 
-    //cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province>
     for mut admin in regional_admins {
         admin.kill().expect("❌ Error al cerrar un Admin Regional.");
     }
