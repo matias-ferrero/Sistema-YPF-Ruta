@@ -121,7 +121,7 @@ fn test_system_load() {
 
     std::thread::sleep(Duration::from_secs(3));
     performance_info!(
-        "✅ Los {} Administradores Regionales están en línea.",
+        "✅ Los {} Administradores Regionales están levantados.",
         NUM_REGIONAL_ADMINS
     );
 
@@ -161,7 +161,31 @@ fn test_system_load() {
         }
     };
 
+    std::thread::sleep(Duration::from_secs(3));
+    performance_info!("✅ Los Surtidores están levantados.");
+
+    performance_info!("Iniciando Tarjeta");
+
+    let mut card = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("gas_pump")
+        .arg("--")
+        .arg("10")
+        .arg("--province")
+        .arg("0")
+        .spawn()
+        .expect("❌ Error al iniciar un Surtidor.");
+
+    std::thread::sleep(Duration::from_secs(3));
+    performance_info!("✅ Tarjeta levantada.");
+
+    performance_info!("Simulando carga en el sistema...");
+    std::thread::sleep(Duration::from_secs(15));
+
     performance_info!("Cerrando el Sistema YPF...");
+
+    card.kill().expect("❌ Error al cerrar una Tarjeta.");
 
     pump.kill().expect("❌ Error al cerrar un Surtidor.");
 
