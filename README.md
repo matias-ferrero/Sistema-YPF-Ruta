@@ -37,7 +37,28 @@
 El sistema está compuesto por varios binarios independientes que se comunican entre sí.  
 A continuación se explica cómo iniciar cada uno y los parámetros principales:
 
-### 1. **Estación de Servicio (Gas Pump)**
+### 1. **Servidor con Empresa Handlers (CompanyHandlers)**
+
+Inicia el handler principal de una empresa:
+```bash
+cargo run --package company
+```
+
+### 2. **Administrador Regional (Regional Admin)**
+
+Inicia un administrador regional en la provincia con id especificado:
+
+```bash
+cargo run --package regional_admin -- <province_id>
+```
+
+Ejemplo para Buenos Aires:
+
+```bash
+cargo run --package regional_admin -- 0
+```
+
+### 3. **Estación de Servicio (Gas Pump)**
 
 Inicia una estación con N surtidores (uno será líder):
 
@@ -56,44 +77,6 @@ Ejemplo para 5 surtidores y connect to Buenos Aires regional admin:
 ```bash
 cargo run --package gas_pump -- 5 --province 0
 ```
-
-### 2. **Administrador Regional (Regional Admin)**
-
-Inicia un administrador regional en la provincia con id especificado:
-
-```bash
-cargo run --package regional_admin -- <province_id>
-```
-
-Ejemplo para Buenos Aires:
-
-```bash
-cargo run --package regional_admin -- 0
-```
-
-### 3. **Servidor con Empresa Handlers (CompanyHandlers)**
-
-Inicia el handler principal de una empresa:
-```bash
-cargo run --package company
-```
-<!-- 
-```bash
-cargo run --package company -- <company_id> <puerto>
-```
-
-Ejemplo:
-
-```bash
-cargo run --package company -- 100 9200
-```
-
-Para iniciar el backup handler (hot standby), usa el mismo comando pero con un puerto diferente:
-
-```bash
-cargo run --package company -- <company_id> <puerto_backup>
-```
--->
 
 ### 4. **Administrador de Empresa (CompanyAdminActor)**
 
@@ -170,6 +153,12 @@ RUST_LOG=info cargo test -p tests -- --nocapture
 
 ## Running Specific Tests
 
+### Performance Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
+```
+
 ### End-to-End System Tests
 
 ```bash
@@ -222,12 +211,6 @@ RUST_LOG=info cargo test -p tests expense -- --nocapture
 
 # All integration tests
 RUST_LOG=info cargo test -p tests integration -- --nocapture
-```
-
-### Performance Tests
-
-```bash
-RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
 ```
 
 
