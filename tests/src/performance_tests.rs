@@ -28,7 +28,7 @@ pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
                 return Ok(());
             }
             Err(_e) => {
-                std::thread::sleep(Duration::from_millis(1000));
+                std::thread::sleep(Duration::from_millis(1500));
                 continue;
             }
         }
@@ -122,7 +122,7 @@ fn test_system_load() {
             std::thread::sleep(Duration::from_secs(10));
 
             close_ypf_system(server_process, None, None, None, None);
-            performance_error!("❌ Fallo de sincronización: {}", e);
+            performance_error!("❌ Fallo de sincronización con el Servidor: {}", e);
             panic!("❌ No se pudo iniciar el servidor.");
         }
     };
@@ -226,6 +226,11 @@ fn test_system_load() {
 
     performance_info!("Iniciando Surtidor...");
 
+    let province_id = 0;
+    let service_station_id = 1;
+    let pump_index = 0;
+    let port = PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index;
+
     let pump = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -233,15 +238,19 @@ fn test_system_load() {
         .arg("--")
         .arg("10")
         .arg("--province")
-        .arg("0")
+        .arg(province_id.to_string())
+        .arg("--station")
+        .arg(service_station_id.to_string())
         .spawn()
         .expect("❌ Error al iniciar un Surtidor.");
 
-    match wait_for_server_ready(PUMP_BASE_PORT + 1) {
+    match wait_for_server_ready(port) {
         Ok(()) => {
-            performance_info!("✅ Surtidor levantado.");
+            performance_info!("✅ Surtidor levantado en puerto {}.", port);
         }
         Err(e) => {
+            performance_error!("❌ Fallo de sincronización con el Surtidor: {}", e);
+
             // Sleep para probar casos de error.
             std::thread::sleep(Duration::from_secs(10));
 
@@ -253,7 +262,6 @@ fn test_system_load() {
                 None,
             );
 
-            performance_error!("❌ Fallo de sincronización: {}", e);
             panic!("❌ No se pudo iniciar el Surtidor.");
         }
     };
@@ -270,9 +278,26 @@ fn test_system_load() {
         .arg("--")
         .arg("0")
         .arg("1")
+        .arg("--province")
+        .arg(province_id.to_string())
+        .arg("--station")
+        .arg(service_station_id.to_string())
         .stdin(Stdio::piped())
         .spawn()
-        .expect("❌ Error al iniciar un Surtidor.");
+        .expect("❌ Error al iniciar una Tarjeta.");
+
+    match card.try_wait() {
+        Ok(None) => {
+            performance_info!("✅ Tarjeta levantada y conectada.");
+        }
+        _ => {
+            performance_error!("❌ Tarjeta falló.");
+
+            close_ypf_system(server_process, Some(company_admins), None, None, None);
+
+            panic!("❌ Error al levantar la Tarjeta.");
+        }
+    }
 
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Tarjeta levantada.");
@@ -291,7 +316,7 @@ fn test_system_load() {
     drop(stdin);
 
     performance_info!("Simulando carga en el sistema...");
-    std::thread::sleep(Duration::from_secs(30));
+    std::thread::sleep(Duration::from_secs(10));
 
     performance_info!("Cerrando el Sistema YPF...");
 

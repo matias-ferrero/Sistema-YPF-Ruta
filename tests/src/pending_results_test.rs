@@ -44,6 +44,7 @@ async fn test_basic_pending_result_storage() {
                 None,
                 "127.0.0.1:9001".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -103,6 +104,7 @@ async fn test_pending_result_removal() {
                 None,
                 "127.0.0.1:9002".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -168,6 +170,7 @@ async fn test_pending_result_on_connection_failure() {
                 None,
                 "127.0.0.1:9003".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -230,6 +233,7 @@ async fn test_card_reconnection_with_pending_result() {
                 None,
                 "127.0.0.1:9004".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -338,6 +342,7 @@ async fn test_multiple_cards_pending_results() {
                 None,
                 "127.0.0.1:9005".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -402,6 +407,7 @@ async fn test_pending_result_cleanup_on_pump_restart() {
                 None,
                 "127.0.0.1:9007".to_string(),
                 vec!["127.0.0.1:30000".to_string()],
+                0,
             )
             .await;
 
@@ -457,9 +463,14 @@ async fn test_regional_admin_sequential_failover() {
                 "127.0.0.1:30003".to_string(), // Chaco (backup 2)
             ];
 
-            let pump_addr =
-                Pump::spawn_with_setup(false, None, "127.0.0.1:9009".to_string(), regional_addrs)
-                    .await;
+            let pump_addr = Pump::spawn_with_setup(
+                false,
+                None,
+                "127.0.0.1:9009".to_string(),
+                regional_addrs,
+                0,
+            )
+            .await;
 
             pump_addr.do_send(Start);
             tokio::time::sleep(Duration::from_millis(200)).await;
@@ -522,6 +533,7 @@ async fn test_regional_admin_sequential_failover_with_connection_test() {
                 None,
                 "127.0.0.1:9010".to_string(),
                 regional_addrs.clone(),
+                0
             )
             .await;
 

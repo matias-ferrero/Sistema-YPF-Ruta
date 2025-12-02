@@ -1,6 +1,6 @@
 use crate::message::UpdatePumps;
 use crate::pump::Pump;
-use common::constants::{PROVINCES, get_province_name, get_regional_admin_address};
+use common::constants::{PROVINCES, PUMP_BASE_PORT, get_province_name, get_regional_admin_address};
 use common::message::Start;
 use log::{error, info};
 use std::{collections::HashMap, env, process};
@@ -149,8 +149,7 @@ fn init_logger(regional_admin_only: bool) {
 }
 
 fn calculate_pump_port(province_id: u32, service_station_id: u32, pump_index: u32) -> u32 {
-    let base_port = 10000;
-    base_port + (province_id * 1000) + (service_station_id * 10) + pump_index
+    PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index
 }
 
 #[actix_rt::main]
