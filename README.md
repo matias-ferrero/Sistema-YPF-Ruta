@@ -224,6 +224,13 @@ RUST_LOG=info cargo test -p tests expense -- --nocapture
 RUST_LOG=info cargo test -p tests integration -- --nocapture
 ```
 
+### Performance Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
+```
+
+
 ### Listing Available Tests
 
 ```bash
