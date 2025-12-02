@@ -7,6 +7,7 @@ use common::{performance_debug, performance_error, performance_info};
 #[allow(dead_code)]
 const NUM_REGIONAL_ADMINS: u32 = 16;
 use std::net::TcpStream;
+use std::process::Stdio;
 use std::time::Duration;
 
 pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
@@ -169,11 +170,10 @@ fn test_system_load() {
     let mut card = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
-        .arg("gas_pump")
+        .arg("card")
         .arg("--")
-        .arg("10")
-        .arg("--province")
         .arg("0")
+        .arg("1")
         .spawn()
         .expect("❌ Error al iniciar un Surtidor.");
 
@@ -181,7 +181,7 @@ fn test_system_load() {
     performance_info!("✅ Tarjeta levantada.");
 
     performance_info!("Simulando carga en el sistema...");
-    std::thread::sleep(Duration::from_secs(15));
+    std::thread::sleep(Duration::from_secs(5));
 
     performance_info!("Cerrando el Sistema YPF...");
 
