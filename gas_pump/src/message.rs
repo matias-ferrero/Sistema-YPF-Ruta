@@ -170,6 +170,7 @@ pub struct TryNextRegionalAdmin {
 pub struct PaymentProcessedResponse {
     pub accepted: bool,
     pub expense: Expense,
+    pub pump_address: String,
 }
 
 #[derive(Message, Debug, Clone)]
