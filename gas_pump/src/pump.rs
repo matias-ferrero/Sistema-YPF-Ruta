@@ -21,7 +21,7 @@ use common::message::{RefuelRequest, SetAddress, Start};
 use common::tcp_protocol::TCPProtocol;
 use common::{
     crash_info, election_debug, election_info, fuel_debug, fuel_info, leader_debug, leader_info,
-    regional_admin_error, regional_admin_info,
+    regional_admin_debug, regional_admin_error, regional_admin_info,
 };
 use log::{error, info};
 use quinn::{Endpoint, RecvStream, ServerConfig};
@@ -990,11 +990,43 @@ impl Pump {
                 self.address
             );
 
+            self.current_regional_admin_index = 0;
+            self.regional_admin_connection = None;
+
+            // Schedule retry with proper error handling
             if let Some(self_addr) = self.self_addr.clone() {
+                let pump_address = self.address.clone();
                 tokio::spawn(async move {
+                    regional_admin_info!(
+                        "Pump {} starting 10-second wait before Regional Admin retry...",
+                        pump_address
+                    );
+
                     tokio::time::sleep(Duration::from_secs(10)).await;
-                    self_addr.do_send(ConnectToRegionalAdmin);
+
+                    regional_admin_info!(
+                        "Pump {} retrying Regional Admin connection after failover cycle timeout",
+                        pump_address
+                    );
+
+                    if let Err(e) = self_addr.send(ConnectToRegionalAdmin).await {
+                        regional_admin_error!(
+                            "❌ Pump {} failed to send ConnectToRegionalAdmin retry message: {}",
+                            pump_address,
+                            e
+                        );
+                    } else {
+                        regional_admin_info!(
+                            "✅ Pump {} successfully sent ConnectToRegionalAdmin retry message",
+                            pump_address
+                        );
+                    }
                 });
+            } else {
+                regional_admin_error!(
+                    "❌ Pump {} cannot retry - self_addr not available",
+                    self.address
+                );
             }
             return;
         }
@@ -1025,9 +1057,27 @@ impl Pump {
 
         // Small delay before attempting next connection
         if let Some(self_addr) = self.self_addr.clone() {
+            let pump_address = self.address.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(200)).await;
-                self_addr.do_send(ConnectToRegionalAdmin);
+
+                regional_admin_info!(
+                    "🔄 Pump {} attempting next Regional Admin after brief delay",
+                    pump_address
+                );
+
+                if let Err(e) = self_addr.send(ConnectToRegionalAdmin).await {
+                    regional_admin_error!(
+                        "❌ Pump {} failed to send next Regional Admin connection attempt: {}",
+                        pump_address,
+                        e
+                    );
+                } else {
+                    regional_admin_debug!(
+                        "✅ Pump {} sent next Regional Admin connection attempt",
+                        pump_address
+                    );
+                }
             });
         }
     }
@@ -1083,9 +1133,10 @@ impl Pump {
         if self.should_crash_for_operation(CrashableOperation::ElectionProcessing) {
             crash_info!("CRASH during election from {}", msg.sender_port);
             self.simulate_crash();
-            return false; // Don't process election
+            false // Don't process election
+        } else {
+            true // Process election normally
         }
-        true
     }
 
     fn broadcast_leader_failure(&self) {
@@ -2062,27 +2113,30 @@ impl Handler<ConnectToRegionalAdmin> for Pump {
 
     fn handle(&mut self, _msg: ConnectToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
         regional_admin_info!(
-            "Retrying Regional Admin connection for pump {}",
-            self.address
+            "🔄 Pump {} received ConnectToRegionalAdmin message (current_index: {})",
+            self.address,
+            self.current_regional_admin_index
         );
-        self.connect_to_regional_admin();
-    }
-}
 
-impl Handler<SendToRegionalAdmin> for Pump {
-    type Result = ();
-
-    fn handle(&mut self, msg: SendToRegionalAdmin, _ctx: &mut Self::Context) -> Self::Result {
-        if let Some(regional_connection) = &self.regional_admin_connection {
-            regional_connection.do_send(crate::message::SendToRegionalAdmin {
-                msg_type: msg.msg_type,
-                content: msg.content,
-            });
-            fuel_info!("Message forwarded to Regional Admin connection");
-        } else {
-            error!("No Regional Admin connection available");
-            self.connect_to_regional_admin();
+        // Only connect if we're a leader
+        if !self.is_leader {
+            regional_admin_info!(
+                "Pump {} is not leader, ignoring ConnectToRegionalAdmin",
+                self.address
+            );
+            return;
         }
+
+        // If we already have a connection, log but continue (might be a retry)
+        if self.regional_admin_connection.is_some() {
+            regional_admin_info!(
+                "Pump {} already has Regional Admin connection, will attempt new one",
+                self.address
+            );
+            self.regional_admin_connection = None; // Clear existing connection
+        }
+
+        self.connect_to_regional_admin();
     }
 }
 
