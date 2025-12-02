@@ -2345,71 +2345,69 @@ impl Handler<crate::message::PaymentProcessedResponse> for Pump {
                     msg.expense.card_id
                 );
             }
+        } else if msg.pump_address == self.address {
+            regional_admin_error!(
+                "Received PaymentProcessed for card {} but no response channel found (card may have disconnected)",
+                msg.expense.card_id
+            );
+            let pending_response = GasPumpYPFMessage::FuelComplete {
+                success: msg.accepted,
+            };
+            self.pending_card_results
+                .insert(msg.expense.card_id, (pending_response, String::new()));
+            fuel_info!(
+                "Stored pending result for card {} - no active channel",
+                msg.expense.card_id
+            );
         } else {
-            if msg.pump_address == self.address {
-                regional_admin_error!(
-                    "Received PaymentProcessed for card {} but no response channel found (card may have disconnected)",
-                    msg.expense.card_id
-                );
-                let pending_response = GasPumpYPFMessage::FuelComplete {
-                    success: msg.accepted,
-                };
-                self.pending_card_results
-                    .insert(msg.expense.card_id, (pending_response, String::new()));
-                fuel_info!(
-                    "Stored pending result for card {} - no active channel",
-                    msg.expense.card_id
-                );
-            } else {
-                regional_admin_info!(
-                    "Leader forwarding PaymentProcessed to pump {} for card {}",
-                    msg.pump_address,
-                    msg.expense.card_id
-                );
+            regional_admin_info!(
+                "Leader forwarding PaymentProcessed to pump {} for card {}",
+                msg.pump_address,
+                msg.expense.card_id
+            );
 
-                #[allow(clippy::collapsible_if)]
-                if let Some(port_str) = msg.pump_address.rsplit(':').next() {
-                    if let Ok(port) = port_str.parse::<u32>() {
-                        if let Some(pump_addr) = self.addr_pumps.get(&port) {
-                            pump_addr.do_send(msg.clone());
-                            fuel_info!(
-                                "✅ Successfully forwarded PaymentProcessed to pump {}",
-                                msg.pump_address
-                            );
-                        } else {
-                            regional_admin_error!(
-                                "Failed to find pump with port {} to forward PaymentProcessed",
-                                port
-                            );
-                            let pending_response = GasPumpYPFMessage::FuelComplete {
-                                success: msg.accepted,
-                            };
-                            self.pending_card_results
-                                .insert(msg.expense.card_id, (pending_response, String::new()));
-                            fuel_info!(
-                                "Stored pending result for card {} - pump not found",
-                                msg.expense.card_id
-                            );
-                        }
+            #[allow(clippy::collapsible_if)]
+            if let Some(port_str) = msg.pump_address.rsplit(':').next() {
+                if let Ok(port) = port_str.parse::<u32>() {
+                    if let Some(pump_addr) = self.addr_pumps.get(&port) {
+                        pump_addr.do_send(msg.clone());
+                        fuel_info!(
+                            "✅ Successfully forwarded PaymentProcessed to pump {}",
+                            msg.pump_address
+                        );
                     } else {
                         regional_admin_error!(
-                            "Failed to parse port from pump_address: {}",
-                            msg.pump_address
+                            "Failed to find pump with port {} to forward PaymentProcessed",
+                            port
                         );
                         let pending_response = GasPumpYPFMessage::FuelComplete {
                             success: msg.accepted,
                         };
                         self.pending_card_results
                             .insert(msg.expense.card_id, (pending_response, String::new()));
+                        fuel_info!(
+                            "Stored pending result for card {} - pump not found",
+                            msg.expense.card_id
+                        );
                     }
                 } else {
-                    regional_admin_error!("Invalid pump_address format: {}", msg.pump_address);
+                    regional_admin_error!(
+                        "Failed to parse port from pump_address: {}",
+                        msg.pump_address
+                    );
                     let pending_response = GasPumpYPFMessage::FuelComplete {
                         success: msg.accepted,
                     };
                     self.pending_card_results
                         .insert(msg.expense.card_id, (pending_response, String::new()));
                 }
+            } else {
+                regional_admin_error!("Invalid pump_address format: {}", msg.pump_address);
+                let pending_response = GasPumpYPFMessage::FuelComplete {
+                    success: msg.accepted,
+                };
+                self.pending_card_results
+                    .insert(msg.expense.card_id, (pending_response, String::new()));
             }
         }
     }
