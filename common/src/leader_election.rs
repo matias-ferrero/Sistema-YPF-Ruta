@@ -118,7 +118,7 @@ impl LeaderElection {
 
     #[allow(unused_assignments)]
     async fn run_actor(mut self, mut mailbox: UnboundedReceiver<LeaderMessage>) {
-        let mut got_ok;
+        let mut got_ok = false;
         let mut election_in_progress = false;
         let mut leader_elected = false;
 
@@ -204,7 +204,6 @@ impl LeaderElection {
                 }
                 LeaderMessage::Stop => {
                     election_info!("[{}] Election stopped", self.id);
-                    election_in_progress = false;
                     break; // Exit the actor loop
                 }
                 LeaderMessage::UpdateMembers { local_addr, pumps } => {
@@ -212,6 +211,8 @@ impl LeaderElection {
                 }
             }
         }
+
+        election_info!("[{}] Election actor terminated", self.id);
     }
 
     async fn send_election(&self) -> bool {

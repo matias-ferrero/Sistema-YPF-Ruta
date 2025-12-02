@@ -23,6 +23,7 @@ pub enum MsgType {
     CheckAllCards = 15,
     CheckExpenses = 16,
     GetPendingCardResult = 17,
+    ServiceStationReconnected = 18,
 }
 
 impl MsgType {
@@ -45,6 +46,7 @@ impl MsgType {
             15 => Ok(MsgType::CheckAllCards),
             16 => Ok(MsgType::CheckExpenses),
             17 => Ok(MsgType::GetPendingCardResult),
+            18 => Ok(MsgType::ServiceStationReconnected),
             _ => Err(std::io::Error::other(format!("Invalid MsgType: {}", value))),
         }
     }
@@ -104,10 +106,15 @@ pub enum RegionalAdminMessage {
     PumpExpense {
         pump_address: String,
         expense: Expense,
+        service_station_id: String,
     },
     PaymentProcessedAck {
         pump_address: String,
         expense: Expense,
+    },
+    ServiceStationReconnected {
+        service_station_id: String,
+        regional_admin_id: String,
     },
 }
 
@@ -121,6 +128,7 @@ pub enum CompanyMessage {
         pump_address: String,
         expense: Expense,
         accepted: bool,
+        service_station_id: String,
     },
 }
 

@@ -166,7 +166,6 @@ async fn main() {
             .iter()
             .map(|province| province.address.to_string())
             .collect()
-        //                              ^^^^^^^^^ Add this field access
     };
 
     if let Some((province_id, province_name)) = provincial_info {
@@ -196,6 +195,7 @@ async fn main() {
         );
     }
 
+    // Create pumps with staggered startup
     for i in 0..config.amount {
         let port = PUMP_BASE_PORT + i;
         let bind_addr = format!("{}{}", ADDRESS_PUMP_BASE, port);
@@ -206,21 +206,91 @@ async fn main() {
             leader_assigned,
             leader_handle.clone(),
             bind_addr,
-            regional_admin_addrs.clone(), // Pass the prioritized list
+            regional_admin_addrs.clone(),
         )
         .await;
-        debug!("Sending Start message to pump...");
+
+        debug!("Starting pump on port {}", port);
         let _ = pump.send(Start {}).await;
 
         addr_pumps.insert(port, pump.clone());
+
+        // Small delay between pump starts to avoid race conditions
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
-    tokio::time::sleep(Duration::from_millis((100 * config.amount) as u64)).await;
-    for (_port, pump_addr) in addr_pumps.clone().into_iter() {
+    // Wait for all pumps to initialize
+    tokio::time::sleep(Duration::from_millis((200 * config.amount) as u64)).await;
+
+    // Send UpdatePumps to all pumps
+    info!("Updating {} pumps with address mapping", addr_pumps.len());
+    for (port, pump_addr) in addr_pumps.clone().into_iter() {
         let update = UpdatePumps {
             addr_pumps: addr_pumps.clone(),
         };
+        debug!("Sending UpdatePumps to pump on port {}", port);
         let _ = pump_addr.send(update).await;
+    }
+
+    // Wait for leader election to complete
+    tokio::time::sleep(Duration::from_secs(5)).await;
+
+    // Verify leader election completed successfully
+    let mut leader_found = false;
+    for (port, pump_addr) in addr_pumps.iter() {
+        match pump_addr
+            .send(message::GetLeaderInfo {
+                requester_port: *port,
+            })
+            .await
+        {
+            Ok(Some(leader_port)) => {
+                info!("✅ Pump {} reports leader: {}", port, leader_port);
+                leader_found = true;
+                break;
+            }
+            Ok(None) => {
+                debug!("Pump {} reports no leader", port);
+            }
+            Err(e) => {
+                error!("Failed to get leader info from pump {}: {}", port, e);
+            }
+        }
+    }
+
+    if !leader_found {
+        error!("❌ No leader elected after startup - triggering emergency election");
+        for (_port, pump_addr) in addr_pumps.iter() {
+            pump_addr.do_send(message::Election { sender_port: 0 });
+        }
+
+        // Wait and verify again
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        for (port, pump_addr) in addr_pumps.iter() {
+            match pump_addr
+                .send(message::GetLeaderInfo {
+                    requester_port: *port,
+                })
+                .await
+            {
+                Ok(Some(leader_port)) => {
+                    info!(
+                        "✅ After emergency election - Pump {} reports leader: {}",
+                        port, leader_port
+                    );
+                    leader_found = true;
+                    break;
+                }
+                Ok(None) => {}
+                Err(_) => {}
+            }
+        }
+
+        if !leader_found {
+            error!("❌ CRITICAL: Still no leader after emergency election!");
+        }
+    } else {
+        info!("✅ Leader election completed successfully");
     }
 
     debug!("Actix system running. Press Ctrl+C to stop.");

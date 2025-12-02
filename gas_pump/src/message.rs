@@ -79,7 +79,6 @@ impl actix::Message for Election {
 impl actix::Message for Coordinator {
     type Result = ();
 }
-
 //------------------
 
 #[derive(Message, Debug, Clone)]
@@ -170,6 +169,7 @@ pub struct TryNextRegionalAdmin {
 pub struct PaymentProcessedResponse {
     pub accepted: bool,
     pub expense: Expense,
+    pub pump_address: String,
 }
 
 #[derive(Message, Debug, Clone)]

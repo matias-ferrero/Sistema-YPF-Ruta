@@ -16,14 +16,16 @@ use crate::connection_actor::RegionalAdminConnectionActor;
 pub struct PumpExpense {
     pub pump_address: String,
     pub expense: Expense,
+    pub service_station_id: String,
     pub connection_actor: Option<Addr<RegionalAdminConnectionActor>>,
 }
 
 impl PumpExpense {
-    pub fn new(pump_address: String, expense: Expense) -> Self {
+    pub fn new(pump_address: String, expense: Expense, service_station_id: String) -> Self {
         Self {
             pump_address,
             expense,
+            service_station_id,
             connection_actor: None,
         }
     }
@@ -31,11 +33,13 @@ impl PumpExpense {
     pub fn with_connection(
         pump_address: String,
         expense: Expense,
+        service_station_id: String,
         connection_actor: Addr<RegionalAdminConnectionActor>,
     ) -> Self {
         Self {
             pump_address,
             expense,
+            service_station_id,
             connection_actor: Some(connection_actor),
         }
     }
@@ -48,14 +52,21 @@ pub struct CompanyPaymentProcessed {
     pub pump_address: String,
     pub expense: Expense,
     pub accepted: bool,
+    pub service_station_id: String,
 }
 
 impl CompanyPaymentProcessed {
-    pub fn new(pump_address: String, expense: Expense, accepted: bool) -> Self {
+    pub fn new(
+        pump_address: String,
+        expense: Expense,
+        accepted: bool,
+        service_station_id: String,
+    ) -> Self {
         Self {
             pump_address,
             expense,
             accepted,
+            service_station_id,
         }
     }
 }
@@ -72,6 +83,7 @@ pub struct StoreCompanyConnection {
 #[rtype(result = "()")]
 pub struct PumpConnection {
     pub pump_address: String,
+    pub service_station_id: String,
     pub connection: Addr<RegionalAdminConnectionActor>,
 }
 
@@ -93,6 +105,7 @@ impl<T: Serialize + Send + 'static> SendToClient<T> {
 #[rtype(result = "()")]
 pub struct SendToPumpFailed {
     pub pump_address: String,
+    pub service_station_id: String,
     pub msg_type: MsgType,
     pub expense: Expense,
     pub accepted: bool,
@@ -113,4 +126,5 @@ pub struct SendPaymentProcessedToPump {
     pub pump_address: String,
     pub expense: Expense,
     pub accepted: bool,
+    pub service_station_id: String,
 }
