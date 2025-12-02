@@ -51,7 +51,7 @@ cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province>
 
 U can run this with flag `--regional-admin-only`
 
-Ejemplo para 5 surtidores y connect to Buenos Aires regional admin:
+Ejemplo para 5 surtidores y connect to Buenos Aires regional admin::
 
 ```bash
 cargo run --package gas_pump -- 5 --province 0
@@ -59,41 +59,25 @@ cargo run --package gas_pump -- 5 --province 0
 
 ### 2. **Administrador Regional (Regional Admin)**
 
-Inicia un administrador regional en la provincia con id especificado:
+Inicia un administrador regional en el puerto especificado:
 
 ```bash
-cargo run --package regional_admin -- <province_id>
-```
-
-Ejemplo para Buenos Aires:
-
-```bash
-cargo run --package regional_admin -- 0
-```
-
-### 3. **Servidor con Empresa Handlers (CompanyHandlers)**
-
-Inicia el handler principal de una empresa:
-```bash
-cargo run --package company
-```
-<!-- 
-```bash
-cargo run --package company -- <company_id> <puerto>
+cargo run --package regional_admin -- <regional_admin_id>
 ```
 
 Ejemplo:
 
 ```bash
-cargo run --package company -- 100 9200
+cargo run --package regional_admin -- 1
 ```
 
-Para iniciar el backup handler (hot standby), usa el mismo comando pero con un puerto diferente:
+### 3. **Empresa Handler (CompanyHandler)**
+
+Inicia el handler principal de una empresa:
 
 ```bash
-cargo run --package company -- <company_id> <puerto_backup>
+cargo run --package company
 ```
--->
 
 ### 4. **Administrador de Empresa (CompanyAdminActor)**
 
@@ -106,7 +90,7 @@ cargo run --package company_admin -- <company_id>
 Ejemplo:
 
 ```bash
-cargo run --package company_admin -- 0 
+cargo run --package company_admin -- 100
 ```
 
 ### 5. **Tarjeta Ruta (Card)**
@@ -120,7 +104,7 @@ cargo run --package card -- <company_id> <card_id>
 Ejemplo:
 
 ```bash
-cargo run --package card -- 0 27
+cargo run --package card -- 100 1
 ```
 
 ---
