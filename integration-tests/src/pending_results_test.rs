@@ -1,21 +1,32 @@
-use std::collections::HashMap;
-use std::time::Duration;
-use tokio::sync::mpsc;
-use tokio::task::LocalSet;
-use tokio::time::timeout;
-
+#[allow(unused_imports)]
+use crate::*;
+#[allow(unused_imports)]
 use actix::{Actor, Addr, System};
+#[allow(unused_imports)]
 use card::card::Card;
+#[allow(unused_imports)]
 use card::message::{FuelComplete, FuelRequest};
+#[allow(unused_imports)]
 use common::message::{
     FuelRequestData, GasPumpYPFMessage, GetPendingCardResult, RemovePendingCardResult, Start,
     StorePendingCardResult,
 };
-use gas_pump::message::UpdatePumps;
-use gas_pump::pump::Pump;
-
-use crate::*;
+#[allow(unused_imports)]
 use common::{crash_info, fuel_info, leader_info};
+#[allow(unused_imports)]
+use gas_pump::message::UpdatePumps;
+#[allow(unused_imports)]
+use gas_pump::pump::Pump;
+#[allow(unused_imports)]
+use std::collections::HashMap;
+#[allow(unused_imports)]
+use std::time::Duration;
+#[allow(unused_imports)]
+use tokio::sync::mpsc;
+#[allow(unused_imports)]
+use tokio::task::LocalSet;
+#[allow(unused_imports)]
+use tokio::time::timeout;
 
 #[tokio::test]
 async fn test_basic_pending_result_storage() {

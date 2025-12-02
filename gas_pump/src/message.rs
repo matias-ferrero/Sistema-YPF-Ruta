@@ -79,7 +79,6 @@ impl actix::Message for Election {
 impl actix::Message for Coordinator {
     type Result = ();
 }
-
 //------------------
 
 #[derive(Message, Debug, Clone)]
