@@ -4,9 +4,11 @@ use crate::*;
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, PUMP_BASE_PORT, REGIONAL_ADMIN_PORT};
 #[allow(unused_imports)]
 use common::{performance_debug, performance_error, performance_info};
+use std::io;
 #[allow(unused_imports)]
 use std::io::Write;
 use std::net::TcpStream;
+use std::process::Child;
 #[allow(unused_imports)]
 use std::process::Stdio;
 use std::time::Duration;
@@ -38,6 +40,64 @@ pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
     ))
 }
 
+pub fn kill_child_process(mut process: Child, name: &str) -> Result<(), io::Error> {
+    performance_info!("Cerrando proceso {}...", name);
+    process.kill()
+}
+
+pub fn close_ypf_system(
+    server_process: Child,
+    company_admins: Option<Vec<Child>>,
+    regional_admins: Option<Vec<Child>>,
+    pump: Option<Child>,
+    card: Option<Child>,
+) {
+    performance_info!("Cerrando el Sistema YPF...");
+
+    if let Some(card) = card {
+        match kill_child_process(card, "Tarjeta") {
+            Ok(()) => performance_info!("✅ Tarjeta cerrada."),
+            Err(kill_err) => performance_error!("❌ Error al cerrar la Tarjeta: {}", kill_err),
+        }
+    }
+
+    if let Some(company_admins) = company_admins {
+        for admin in company_admins {
+            match kill_child_process(admin, "Admin Empresa") {
+                Ok(()) => performance_info!("✅ Admin Empresa cerrado."),
+                Err(kill_err) => {
+                    performance_error!("❌ Error al cerrar el Admin Empresa: {}", kill_err)
+                }
+            }
+        }
+    }
+
+    if let Some(pump) = pump {
+        match kill_child_process(pump, "Surtidor") {
+            Ok(()) => performance_info!("✅ Surtidor cerrado."),
+            Err(kill_err) => performance_error!("❌ Error al cerrar el Surtidor: {}", kill_err),
+        }
+    }
+
+    if let Some(regional_admins) = regional_admins {
+        for admin in regional_admins {
+            match kill_child_process(admin, "Admin Regional") {
+                Ok(()) => performance_info!("✅ Admin Regional cerrado."),
+                Err(kill_err) => {
+                    performance_error!("❌ Error al cerrar el Admin Regional: {}", kill_err)
+                }
+            }
+        }
+    }
+
+    match kill_child_process(server_process, "Servidor") {
+        Ok(()) => performance_info!("✅ Servidor cerrado."),
+        Err(kill_err) => performance_error!("❌ Error al cerrar el Servidor: {}", kill_err),
+    }
+
+    performance_info!("Sistema YPF cerrado.");
+}
+
 #[test]
 fn test_system_load() {
     let _ = env_logger::builder()
@@ -46,7 +106,7 @@ fn test_system_load() {
 
     performance_info!("Iniciando servidor");
 
-    let mut server_process = std::process::Command::new("cargo")
+    let server_process = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
         .arg("company")
@@ -61,9 +121,7 @@ fn test_system_load() {
             // Sleep para probar casos de error.
             std::thread::sleep(Duration::from_secs(10));
 
-            server_process
-                .kill()
-                .expect("❌ Error al cerrar el Servidor.");
+            close_ypf_system(server_process, None, None, None, None);
             performance_error!("❌ Fallo de sincronización: {}", e);
             panic!("❌ No se pudo iniciar el servidor.");
         }
@@ -71,6 +129,39 @@ fn test_system_load() {
 
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Servidor levantado.");
+
+    performance_info!("Iniciando Administradores de Empresa...");
+
+    let mut company_admins: Vec<std::process::Child> = Vec::with_capacity(CANT_COMPANYS as usize);
+
+    for id in 0..CANT_COMPANYS {
+        performance_info!("Iniciando Admin Empresa {}...", id);
+
+        let mut company_admin_process = std::process::Command::new("cargo")
+            .arg("run")
+            .arg("--package")
+            .arg("company_admin")
+            .arg("--")
+            .arg(id.to_string())
+            .spawn()
+            .expect("❌ Error al iniciar un Admin Empresa.");
+
+        std::thread::sleep(Duration::from_secs(1));
+
+        match company_admin_process.try_wait() {
+            Ok(None) => {
+                performance_info!("✅ Admin Empresa {} levantado y conectado.", id);
+                company_admins.push(company_admin_process);
+            }
+            _ => {
+                performance_error!("❌ Admin Empresa {} falló.", id);
+
+                close_ypf_system(server_process, Some(company_admins), None, None, None);
+
+                panic!("❌ Error al levantar los Administradores de Empresa.");
+            }
+        }
+    }
 
     performance_info!("Iniciando Administradores Regionales...");
 
@@ -102,22 +193,23 @@ fn test_system_load() {
                 regional_admins.push(regional_admin_process);
             }
             Err(e) => {
-                // Sleep para probar casos de error.
-                std::thread::sleep(Duration::from_secs(10));
-
-                for mut admin in regional_admins {
-                    admin.kill().expect("❌ Error al cerrar un Admin Regional.");
-                }
-
-                server_process
-                    .kill()
-                    .expect("❌ Error al cerrar el Servidor.");
-
                 performance_error!(
                     "❌ Fallo de sincronización del Admin Regional {}: {}",
                     id,
                     e
                 );
+
+                // Sleep para probar casos de error.
+                std::thread::sleep(Duration::from_secs(10));
+
+                close_ypf_system(
+                    server_process,
+                    Some(company_admins),
+                    Some(regional_admins),
+                    None,
+                    None,
+                );
+
                 panic!(
                     "❌ Fallo en el setup. No se pudo iniciar el Admin Regional {}.",
                     id
@@ -134,7 +226,7 @@ fn test_system_load() {
 
     performance_info!("Iniciando Surtidor...");
 
-    let mut pump = std::process::Command::new("cargo")
+    let pump = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
         .arg("gas_pump")
@@ -153,15 +245,13 @@ fn test_system_load() {
             // Sleep para probar casos de error.
             std::thread::sleep(Duration::from_secs(10));
 
-            pump.kill().expect("❌ Error al cerrar un Surtidor.");
-
-            for mut admin in regional_admins {
-                admin.kill().expect("❌ Error al cerrar un Admin Regional.");
-            }
-
-            server_process
-                .kill()
-                .expect("❌ Error al cerrar el Servidor.");
+            close_ypf_system(
+                server_process,
+                Some(company_admins),
+                Some(regional_admins),
+                Some(pump),
+                None,
+            );
 
             performance_error!("❌ Fallo de sincronización: {}", e);
             panic!("❌ No se pudo iniciar el Surtidor.");
@@ -205,17 +295,13 @@ fn test_system_load() {
 
     performance_info!("Cerrando el Sistema YPF...");
 
-    card.kill().expect("❌ Error al cerrar una Tarjeta.");
-
-    pump.kill().expect("❌ Error al cerrar un Surtidor.");
-
-    for mut admin in regional_admins {
-        admin.kill().expect("❌ Error al cerrar un Admin Regional.");
-    }
-
-    server_process
-        .kill()
-        .expect("❌ Error al cerrar el Servidor.");
+    close_ypf_system(
+        server_process,
+        Some(company_admins),
+        Some(regional_admins),
+        Some(pump),
+        Some(card),
+    );
 
     performance_info!("Prueba de performance finalizada exitosamente!");
 }
