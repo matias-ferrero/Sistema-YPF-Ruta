@@ -42,20 +42,34 @@ A continuación se explica cómo iniciar cada uno y los parámetros principales:
 Inicia una estación con N surtidores (uno será líder):
 
 ```bash
-cargo run --package gas_pump -- <cantidad_surtidores>
+cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province> --station <id_estacion>
 ```
+
+Puedes usar la flag `--regional-admin-only` para modo de pruebas.
+
+Ejemplo para 5 surtidores en Buenos Aires (provincia 0) con ID de estación 3:
 
 ```bash
-cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province>
+cargo run --package gas_pump -- 5 --province 0 --station 3
 ```
 
-U can run this with flag `--regional-admin-only`
+**Nota:** Los puertos se calculan automáticamente usando la fórmula segura: `Puerto = 10000 + provincia × 1000 + estación × 10 + índice_pump`
 
-Ejemplo para 5 surtidores y connect to Buenos Aires regional admin::
+**Límites y Validaciones:**
 
-```bash
-cargo run --package gas_pump -- 5 --province 0
-```
+-   Máximo 10 surtidores por estación
+-   Máximo 100 estaciones por provincia (ID 0-99)
+-   Provincias válidas: 0-15
+-   Validación automática al iniciar para prevenir conflictos de puertos
+-   Todos los puertos >= 10000 (no requieren permisos especiales)
+
+En el ejemplo anterior:
+
+-   Pump 0: puerto 10030 (10000 + 0×1000 + 3×10 + 0)
+-   Pump 1: puerto 10031 (10000 + 0×1000 + 3×10 + 1)
+-   Pump 2: puerto 10032 (10000 + 0×1000 + 3×10 + 2)
+-   Pump 3: puerto 10033 (10000 + 0×1000 + 3×10 + 3)
+-   Pump 4: puerto 10034 (10000 + 0×1000 + 3×10 + 4) - **LÍDER**
 
 ### 2. **Administrador Regional (Regional Admin)**
 
@@ -114,37 +128,61 @@ cargo run --package card -- 100 1
 Cada ejecución del programa `gas_pump` crea una **unidad de estación de servicio** que consiste en múltiples surtidores donde uno actúa como líder:
 
 ```bash
-cargo run --package gas_pump -- <cantidad_surtidores>
+cargo run --package gas_pump -- <cantidad_surtidores> --province <id_province> --station <id_estacion>
 ```
 
 **Características del sistema:**
 
--   **N surtidores totales:** El parámetro especifica cuántos surtidores crear
+-   **N surtidores totales:** El parámetro especifica cuántos surtidores crear (máximo 10)
 -   **1 líder:** Elegido automáticamente usando algoritmo Bully (el de mayor ID/puerto)
 -   **N-1 seguidores:** Procesan transacciones y envían gastos al líder
--   **Puertos automáticos:** Se asignan desde `PUMP_BASE_PORT` (9000) en adelante
+-   **Puertos automáticos:** Se calculan usando: `Puerto = 10000 + provincia × 1000 + estación × 10 + índice_pump`
+-   **ID de estación único:** Cada estación tiene un identificador único (0-99) para distinguirse de otras estaciones en la misma provincia
+-   **Validación de rangos:** Sistema valida automáticamente límites para prevenir conflictos de puertos
+-   **Sin permisos especiales:** Todos los puertos >= 10000 evitan restricciones del sistema
 
 **Ejemplo:**
 
 ```bash
-# Crear estación con 5 surtidores
-cargo run --package gas_pump -- 5
+# Crear estación 5 con 3 surtidores en provincia Córdoba (3)
+cargo run --package gas_pump -- 3 --province 3 --station 5
 
 # Resultado:
-# - Surtidor 1: Puerto 9000 (seguidor)
-# - Surtidor 2: Puerto 9001 (seguidor)
-# - Surtidor 3: Puerto 9002 (seguidor)
-# - Surtidor 4: Puerto 9003 (seguidor)
-# - Surtidor 5: Puerto 9004 (LÍDER - mayor puerto)
+# - Surtidor 1: Puerto 13050 (10000 + 3×1000 + 5×10 + 0) (seguidor)
+# - Surtidor 2: Puerto 13051 (10000 + 3×1000 + 5×10 + 1) (seguidor)
+# - Surtidor 3: Puerto 13052 (10000 + 3×1000 + 5×10 + 2) (LÍDER - mayor puerto)
 ```
 
 **Flujo de operación:**
 
-1. Se crean N surtidores con puertos consecutivos
-2. Algoritmo Bully elige al líder (mayor puerto/ID)
-3. Tarjetas se conectan a cualquier surtidor vía TCP
-4. Surtidores seguidores reenvían gastos al líder vía QUIC
-5. Líder consolida gastos y los envía al Administrador Regional
+1. **Validación inicial:** Sistema verifica que parámetros estén dentro de rangos permitidos
+2. Se crean N surtidores con puertos calculados automáticamente (sin conflictos ni permisos)
+3. Algoritmo Bully elige al líder (mayor puerto/ID)
+4. Tarjetas se conectan a cualquier surtidor vía TCP
+5. Surtidores seguidores reenvían gastos al líder vía QUIC
+6. Líder consolida gastos y los envía al Administrador Regional
+7. Cada estación mantiene su ID único para identificación en el sistema
+
+## Cálculo de Puertos (Sistema Seguro)
+
+**Fórmula:** `Puerto = 10000 + provincia × 1000 + estación × 10 + índice_pump`
+
+**Ventajas:**
+
+-   **Sin permisos especiales:** Todos los puertos >= 10000 (no privilegiados)
+-   **Sin conflictos:** Cada provincia tiene 1000 puertos dedicados
+-   **Fácil identificación:** El patrón indica provincia y estación
+
+### Tabla de Rangos por Provincia (Actualizada)
+
+| Provincia        | ID  | Rango de Puertos | Ejemplo Estación 5 |
+| ---------------- | --- | ---------------- | ------------------ |
+| Buenos Aires     | 0   | 10000-10999      | 10050-10059        |
+| Catamarca        | 1   | 11000-11999      | 11050-11059        |
+| Chaco            | 2   | 12000-12999      | 12050-12059        |
+| Córdoba          | 3   | 13000-13999      | 13050-13059        |
+| ...              | ... | ...              | ...                |
+| Tierra del Fuego | 15  | 25000-25999      | 25050-25059        |
 
 ## Running All Tests
 
@@ -332,6 +370,7 @@ Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo 
 
 **Flujo de Procesamiento de Pagos:**
 Cuando una tarjeta solicita carga de combustible:
+
 1. La tarjeta se conecta al surtidor disponible (cualquiera, no necesariamente el líder)
 2. El surtidor **mantiene la conexión TCP abierta** esperando el resultado del pago
 3. Si no es líder, envía `ExpenseWithOrigin` al líder (incluye su dirección para respuesta)
@@ -343,8 +382,9 @@ Cuando una tarjeta solicita carga de combustible:
 9. El pump con la conexión envía `FuelComplete` a la tarjeta con el resultado real (accepted/rejected)
 
 **Campos de Coordinación de Respuestas:**
-- `card_response_channels`: HashMap que mapea `card_id` a canales oneshot. Permite que el pump espere asíncronamente la confirmación de pago real antes de responder a la tarjeta
-- `card_pump_mapping`: HashMap que mapea `card_id` al `pump_address` que tiene la conexión TCP con la tarjeta. Usado por el líder para reenviar respuestas de pago al pump correcto
+
+-   `card_response_channels`: HashMap que mapea `card_id` a canales oneshot. Permite que el pump espere asíncronamente la confirmación de pago real antes de responder a la tarjeta
+-   `card_pump_mapping`: HashMap que mapea `card_id` al `pump_address` que tiene la conexión TCP con la tarjeta. Usado por el líder para reenviar respuestas de pago al pump correcto
 
 **Estado Interno:**
 
@@ -645,30 +685,30 @@ Los mensajes de elección se envían a través de streams QUIC bidireccionales:
 
 Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención: **se usa el nombre del mensaje del actor receptor**.
 
-| **Emisor**            | **Receptor**          | **Mensaje Receptor**                                                | **Protocolo**          | **Descripción**                                               |
-| :-------------------- | :-------------------- | :------------------------------------------------------------------ | :--------------------- | :------------------------------------------------------------ |
-| **Card**              | **Pump**              | `TcpFuelRequest { request: FuelRequestData, card_address: String }` | TCP                    | Solicita carga de combustible con litros especificados        |
-| **Pump**              | **Card**              | `FuelComplete { success: bool }`                                    | TCP                    | Confirma si la carga fue exitosa o falló                      |
-| **Pump**              | **Pump (líder)**      | `Expense { company_id, card_id, total, date }`                      | QUIC                   | Surtidor envía gasto al líder para registro                   |
-| **Pump**              | **Pump**              | `Election { sender_port: u32 }`                                     | UDP                    | Inicia proceso de elección de líder (Bully)                   |
-| **Pump**              | **Pump**              | `SetLeader { leader_port: u32 }`                                    | Actix                  | Notifica el nuevo líder elegido                               |
-| **Pump**              | **Pump**              | `Coordinator { sender_port: u32 }`                                  | Actix                  | Anuncia que el emisor es el nuevo coordinador                 |
-| **Pump**              | **Pump**              | `UpdatePumps { addr_pumps: HashMap<...> }`                          | Actix                  | Actualiza la lista de surtidores disponibles                  |
-| **Pump**              | **Pump**              | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
-| **Pump (líder)**      | **RegionalAdmin**     | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
-| **RegionalAdmin**     | **CompanyHandler**    | `PaymentProcessedAck { pump_address, expense }`                | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
-| **RegionalAdmin**     | **Pump**              | `CompanyPaymentProcessed { pump_address, expense }`                 | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
-| **CompanyHandler**    | **RegionalAdminHandler** | `StoreRegionalAdminHandler { regional_admin_id, handler }`  | Actix                  | Almacena handler del Regional Admin para envío de respuestas  |
-| **CompanyHandler**    | **RegionalAdminHandler** | `SendPaymentProcessed { pump_address, expense, accepted }`  | Actix                  | Solicita envío de PaymentProcessed al Regional Admin vía TCP  |
-| **RegionalAdminHandler** | **RegionalAdmin**  | `PaymentProcessed { pump_address, expense, accepted }`          | TCP                    | Envía confirmación de pago procesado                          |
-| **CompanyAdminActor** | **CompanyHandler**    | `AskTotalBalance`                                                   | TCP                    | Solicita saldo total de la empresa                            |
-| **CompanyAdminActor** | **CompanyHandler**    | `ChargeBalance { amount: u32 }`                                     | TCP                    | Carga saldo en la cuenta de la empresa                        |
-| **CompanyAdminActor** | **CompanyHandler**    | `CheckLimit { card_id: String }`                                    | TCP                    | Consulta límite de una tarjeta                                |
-| **CompanyAdminActor** | **CompanyHandler**    | `EstablishCarBalance { card_id, amount }`                           | TCP                    | Establece saldo de una tarjeta                                |
-| **CompanyAdminActor** | **CompanyHandler**    | `CheckExpenses`                                                     | TCP                    | Consulta los gastos de la empresa (los de todas las tarjetas) |
-| **CompanyHandler**    | **CompanyAdminActor** | `TcpIncoming { msg_type, payload }`                                 | TCP                    | Responde con datos solicitados (saldo, límites, gastos)       |
-| **Server**            | **CompanyHandler**    | (spawn)                                                             | TCP                    | Crea nuevo CompanyHandler al aceptar conexión                 |
-| **CompanyHandler**    | **RegistryActor**     | `RegisterCompany { company_id, addr }`                              | Actix                  | Registra la empresa en el registro central                    |
+| **Emisor**               | **Receptor**             | **Mensaje Receptor**                                                | **Protocolo**          | **Descripción**                                               |
+| :----------------------- | :----------------------- | :------------------------------------------------------------------ | :--------------------- | :------------------------------------------------------------ |
+| **Card**                 | **Pump**                 | `TcpFuelRequest { request: FuelRequestData, card_address: String }` | TCP                    | Solicita carga de combustible con litros especificados        |
+| **Pump**                 | **Card**                 | `FuelComplete { success: bool }`                                    | TCP                    | Confirma si la carga fue exitosa o falló                      |
+| **Pump**                 | **Pump (líder)**         | `Expense { company_id, card_id, total, date }`                      | QUIC                   | Surtidor envía gasto al líder para registro                   |
+| **Pump**                 | **Pump**                 | `Election { sender_port: u32 }`                                     | UDP                    | Inicia proceso de elección de líder (Bully)                   |
+| **Pump**                 | **Pump**                 | `SetLeader { leader_port: u32 }`                                    | Actix                  | Notifica el nuevo líder elegido                               |
+| **Pump**                 | **Pump**                 | `Coordinator { sender_port: u32 }`                                  | Actix                  | Anuncia que el emisor es el nuevo coordinador                 |
+| **Pump**                 | **Pump**                 | `UpdatePumps { addr_pumps: HashMap<...> }`                          | Actix                  | Actualiza la lista de surtidores disponibles                  |
+| **Pump**                 | **Pump**                 | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
+| **Pump (líder)**         | **RegionalAdmin**        | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
+| **RegionalAdmin**        | **CompanyHandler**       | `PaymentProcessedAck { pump_address, expense }`                     | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
+| **RegionalAdmin**        | **Pump**                 | `CompanyPaymentProcessed { pump_address, expense }`                 | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
+| **CompanyHandler**       | **RegionalAdminHandler** | `StoreRegionalAdminHandler { regional_admin_id, handler }`          | Actix                  | Almacena handler del Regional Admin para envío de respuestas  |
+| **CompanyHandler**       | **RegionalAdminHandler** | `SendPaymentProcessed { pump_address, expense, accepted }`          | Actix                  | Solicita envío de PaymentProcessed al Regional Admin vía TCP  |
+| **RegionalAdminHandler** | **RegionalAdmin**        | `PaymentProcessed { pump_address, expense, accepted }`              | TCP                    | Envía confirmación de pago procesado                          |
+| **CompanyAdminActor**    | **CompanyHandler**       | `AskTotalBalance`                                                   | TCP                    | Solicita saldo total de la empresa                            |
+| **CompanyAdminActor**    | **CompanyHandler**       | `ChargeBalance { amount: u32 }`                                     | TCP                    | Carga saldo en la cuenta de la empresa                        |
+| **CompanyAdminActor**    | **CompanyHandler**       | `CheckLimit { card_id: String }`                                    | TCP                    | Consulta límite de una tarjeta                                |
+| **CompanyAdminActor**    | **CompanyHandler**       | `EstablishCarBalance { card_id, amount }`                           | TCP                    | Establece saldo de una tarjeta                                |
+| **CompanyAdminActor**    | **CompanyHandler**       | `CheckExpenses`                                                     | TCP                    | Consulta los gastos de la empresa (los de todas las tarjetas) |
+| **CompanyHandler**       | **CompanyAdminActor**    | `TcpIncoming { msg_type, payload }`                                 | TCP                    | Responde con datos solicitados (saldo, límites, gastos)       |
+| **Server**               | **CompanyHandler**       | (spawn)                                                             | TCP                    | Crea nuevo CompanyHandler al aceptar conexión                 |
+| **CompanyHandler**       | **RegistryActor**        | `RegisterCompany { company_id, addr }`                              | Actix                  | Registra la empresa en el registro central                    |
 
 ---
 
@@ -790,6 +830,7 @@ El sistema implementa una arquitectura de tres capas para garantizar la entrega 
 -   **Persistencia inmediata** tras cada cambio de estado (nueva confirmación o incremento de retry_count)
 
 **Estructura de PendingConfirmation:**
+
 ```rust
 struct PendingConfirmation {
     pump_address: String,
@@ -802,11 +843,13 @@ struct PendingConfirmation {
 ```
 
 **Clave única de confirmación:**
+
 ```
 "{pump_address}:{company_id}:{card_id}:{total}:{date}"
 ```
 
 **Flujo de persistencia:**
+
 1. Company procesa expense (`ProcessPumpExpense`)
 2. **Antes** de enviar: Crea `PendingConfirmation` con `retry_count=0`
 3. Agrega al HashMap `pending_confirmations` con clave única
@@ -822,6 +865,7 @@ struct PendingConfirmation {
 -   **Estructura:** `HashMap<String, Vec<PendingMessage>>` indexado por `pump_address`
 
 **PendingMessage:**
+
 ```rust
 struct PendingMessage {
     msg_type: MsgType,
@@ -831,6 +875,7 @@ struct PendingMessage {
 ```
 
 **Lógica de buffering:**
+
 -   Se buffera mensaje si:
     1. **Connection actor no establecido:** `pump_connections.get(pump_address).is_none()` al recibir `CompanyPaymentProcessed`
     2. **Falla envío TCP:** `TCPProtocol::send_with_writer()` retorna error, el `ConnectionActor` envía `SendToPumpFailed` que buffera y remueve conexión rota
@@ -841,12 +886,13 @@ struct PendingMessage {
 -   **Sin re-buffering:** Si un mensaje ya está bufferado, no se vuelve a bufferar en reintentos
 
 **Notificaciones de falla/éxito:**
+
 -   `SendToPumpFailed { pump_address, msg_type, expense, accepted }`: Notifica al RegionalAdmin cuando:
-    - El writer TCP no está disponible (`writer.is_none()`)
-    - El envío TCP falla (`TCPProtocol::send_with_writer` retorna error)
-    - Buffera el mensaje y remueve la conexión rota de `pump_connections`
+    -   El writer TCP no está disponible (`writer.is_none()`)
+    -   El envío TCP falla (`TCPProtocol::send_with_writer` retorna error)
+    -   Buffera el mensaje y remueve la conexión rota de `pump_connections`
 -   `SendToPumpSuccess { pump_address, expense }`: Notifica al RegionalAdmin tras envío TCP exitoso
-    - RegionalAdmin envía `PaymentProcessedAck` a Company solo tras recibir este mensaje
+    -   RegionalAdmin envía `PaymentProcessedAck` a Company solo tras recibir este mensaje
 
 #### **Capa 3: Pump (Procesamiento de Confirmaciones)**
 
@@ -861,4 +907,3 @@ struct PendingMessage {
 -   **No hay deduplicación en Pump:** Mensajes reenviados múltiples veces podrían procesarse duplicadamente
 -   **Max 10 reintentos:** Confirmaciones que superan este límite se registran en logs pero no se eliminan del estado persistido
 -   **Intervalo de reintento fijo:** Company reintenta cada 5 segundos (configurable vía constante `RETRY_INTERVAL_SECS`)
-

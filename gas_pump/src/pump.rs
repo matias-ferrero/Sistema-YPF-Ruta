@@ -59,7 +59,7 @@ pub struct Pump {
     pub regional_admin_connection: Option<Addr<PumpRegionalAdminConnection>>,
     pub pending_card_results: HashMap<u32, (GasPumpYPFMessage, String)>,
     pub card_response_channels: HashMap<u32, tokio::sync::oneshot::Sender<bool>>,
-    pub service_station_id: String,
+    pub service_station_id: u32,
 }
 
 impl Actor for Pump {
@@ -72,6 +72,7 @@ impl Pump {
         _leader_assigned: bool,
         _leader_addr: Option<Addr<Pump>>,
         regional_admin_addrs: Vec<String>,
+        _service_station_id: u32,
     ) -> Self {
         Self {
             address: String::new(),
@@ -94,7 +95,7 @@ impl Pump {
             regional_admin_connection: None,
             pending_card_results: HashMap::new(),
             card_response_channels: HashMap::new(),
-            service_station_id: "DEFAULT_STATION".to_string(), // TODO configure via args
+            service_station_id: _service_station_id,
         }
     }
 
@@ -238,7 +239,7 @@ impl Pump {
             self.initialize_election_channel();
         }
         let is_ready = self.election.is_some();
-        if !is_ready {
+        if (!is_ready) {
             election_info!("Election initialization failed for pump {}", self.address);
         }
         is_ready
@@ -291,6 +292,7 @@ impl Pump {
         leader_handle: Option<Addr<Pump>>,
         bind_addr: String,
         regional_admin_addrs: Vec<String>,
+        service_station_id: u32,
     ) -> Addr<Pump> {
         let actor_addr = Pump::create(move |_ctx| {
             let mut pump = Pump::new(
@@ -298,6 +300,7 @@ impl Pump {
                 leader_assigned,
                 leader_handle,
                 regional_admin_addrs.clone(),
+                service_station_id,
             );
 
             pump.address = bind_addr.clone();
@@ -383,15 +386,30 @@ impl Pump {
             }
         };
 
+        fuel_debug!("Received message type from {}: {:?}", peer_addr, msg_type);
+
         match msg_type {
             MsgType::GetPendingResult => {
+                fuel_info!("Handling GetPendingResult from {}", peer_addr);
                 Self::handle_get_pending_result(&mut reader, &mut writer, pump_addr).await;
             }
             MsgType::FuelRequest => {
+                fuel_info!("Handling FuelRequest from {}", peer_addr);
                 Self::handle_fuel_request(&mut reader, &mut writer, peer_addr, pump_addr).await;
             }
             _ => {
-                error!("Unexpected MsgType received: {:?}", msg_type);
+                error!(
+                    "Unexpected MsgType received from {}: {:?}",
+                    peer_addr, msg_type
+                );
+                // Send error response
+                let error_response = GasPumpYPFMessage::FuelComplete { success: false };
+                let _ = TCPProtocol::send_with_writer(
+                    &mut writer,
+                    MsgType::FuelComplete,
+                    &error_response,
+                )
+                .await;
             }
         }
     }
@@ -401,11 +419,18 @@ impl Pump {
         writer: &mut OwnedWriteHalf,
         pump_addr: Addr<Pump>,
     ) {
+        fuel_info!("Processing GetPendingResult request");
+
         let query = match TCPProtocol::receive_msg_from_reader::<GetPendingCardResult>(reader).await
         {
             Ok(q) => q,
             Err(e) => {
                 error!("Failed to read GetPendingCardResult payload: {}", e);
+                // Send error response
+                let error_response = GasPumpYPFMessage::FuelComplete { success: false };
+                let _ =
+                    TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &error_response)
+                        .await;
                 return;
             }
         };
@@ -440,6 +465,11 @@ impl Pump {
                 TCPProtocol::send_with_writer(writer, MsgType::NoPendingResult, &empty_response)
                     .await;
         }
+
+        fuel_info!(
+            "Completed GetPendingResult processing for card {}",
+            query.card_id
+        );
     }
 
     async fn handle_fuel_request(
@@ -448,19 +478,27 @@ impl Pump {
         peer_addr: String,
         pump_addr: Addr<Pump>,
     ) {
+        fuel_info!("Processing FuelRequest from {}", peer_addr);
+
         // Parse the fuel request payload
         let (req_data, card_addr) = match Self::parse_fuel_request_payload(reader).await {
             Ok(v) => v,
             Err(e) => {
-                error!("parse error from {}: {}", peer_addr, e);
+                error!("Parse error from {}: {}", peer_addr, e);
+                // Send immediate error response
+                let error_response = GasPumpYPFMessage::FuelComplete { success: false };
+                let _ =
+                    TCPProtocol::send_with_writer(writer, MsgType::FuelComplete, &error_response)
+                        .await;
                 return;
             }
         };
 
         fuel_info!(
-            "Received fuel request from card {} at address {}",
+            "Received fuel request from card {} at address {} - {} liters",
             req_data.card_id,
-            card_addr
+            card_addr,
+            req_data.liters
         );
 
         // Check if there are pending results for this card ID BEFORE processing the new request
@@ -488,10 +526,16 @@ impl Pump {
                 .await;
 
             // After sending pending result, close this connection since the card got its pending result
+            fuel_info!(
+                "Sent pending result and closing connection for card {}",
+                req_data.card_id
+            );
             return;
         }
 
         // Process the new fuel request
+        fuel_info!("Processing new fuel request for card {}", req_data.card_id);
+
         let ack = match pump_addr
             .send(crate::message::TcpFuelRequest {
                 request: req_data.clone(),
@@ -499,9 +543,16 @@ impl Pump {
             })
             .await
         {
-            Ok(ack) => ack,
+            Ok(ack) => {
+                fuel_info!(
+                    "Pump actor responded with ack: {} for card {}",
+                    ack,
+                    req_data.card_id
+                );
+                ack
+            }
             Err(e) => {
-                error!("failed to send TcpFuelRequest to pump actor: {}", e);
+                error!("Failed to send TcpFuelRequest to pump actor: {}", e);
                 false
             }
         };
@@ -581,9 +632,11 @@ impl Pump {
 
             if let Err(e) = Self::send_fuel_complete(writer, false).await {
                 error!(
-                    "failed to send failure response to card {}: {}",
-                    peer_addr, e
+                    "Failed to send failure response to card {}: {}",
+                    req_data.card_id, e
                 );
+            } else {
+                fuel_info!("Sent failure response to card {}", req_data.card_id);
             }
         }
     }
@@ -1228,10 +1281,10 @@ impl Pump {
             .rsplit(':')
             .next()
             .and_then(|p| p.parse::<u32>().ok())
-            .unwrap_or(9000);
+            .unwrap_or(10000);
 
-        // Use different port for QUIC pump communication (e.g., +1000)
-        format!("127.0.0.1:{}", base_port + 1000)
+        // Use +100 offset instead of +1000 to avoid conflicts
+        format!("127.0.0.1:{}", base_port + 100)
     }
 
     /// QUIC listener specifically for pump-to-pump messages
@@ -1389,13 +1442,22 @@ impl Pump {
         target_address: &str,
         message: PumpMessage,
     ) -> Result<(), String> {
-        let target_quic_port =
-            Self::extract_port_from_address(target_address).ok_or("Invalid target address")? + 1000;
+        let base_port =
+            Self::extract_port_from_address(target_address).ok_or("Invalid target address")?;
+
+        // Use a smaller offset that won't conflict with other stations
+        // Since each station has only 10 pumps (0-9), use +100 offset
+        let target_quic_port = base_port + 100;
 
         let target_quic_addr = format!("127.0.0.1:{}", target_quic_port);
 
-        election_debug!("Sending QUIC message to pump {}", target_quic_addr);
+        election_debug!(
+            "Sending QUIC message to pump {} (QUIC port: {})",
+            target_address,
+            target_quic_port
+        );
 
+        // ... rest of the function remains the same
         // Create client endpoint
         let bind_addr = "0.0.0.0:0"
             .parse()
@@ -1799,7 +1861,7 @@ impl Handler<Expense> for Pump {
                 let regional_msg = RegionalAdminMessage::PumpExpense {
                     pump_address: pump_address.clone(),
                     expense: expense.clone(),
-                    service_station_id: service_station_id.clone(),
+                    service_station_id: service_station_id.to_string(),
                 };
 
                 let send_msg = SendToRegionalAdmin {
@@ -1927,7 +1989,7 @@ impl Handler<ExpenseWithOrigin> for Pump {
                 let regional_msg = RegionalAdminMessage::PumpExpense {
                     pump_address: pump_address.clone(),
                     expense: expense.clone(),
-                    service_station_id: service_station_id.clone(),
+                    service_station_id: service_station_id.to_string(),
                 };
 
                 let send_msg = SendToRegionalAdmin {
