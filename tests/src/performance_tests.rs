@@ -3,14 +3,13 @@ use crate::*;
 #[allow(unused_imports)]
 use common::{performance_debug, performance_error, performance_info};
 
-use common::constants::{COMPANY_LEADER_PORT, LOCALHOST};
+use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, REGIONAL_ADMIN_PORT};
 use std::net::TcpStream;
-use std::time::Duration; // Necesitas este import para Duration
+use std::time::Duration;
 
-// Modificamos la firma para que devuelva Result<(), std::io::Error>
-pub fn wait_for_server_ready() -> Result<(), std::io::Error> {
-    let addr = format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT);
-    performance_info!("Verificando si el servidor está listo en {}...", addr);
+pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
+    let addr = format!("{}:{}", LOCALHOST, port);
+    performance_info!("Verificando conexión en {}...", addr);
 
     for _ in 0..50 {
         match TcpStream::connect(&addr) {
@@ -18,7 +17,7 @@ pub fn wait_for_server_ready() -> Result<(), std::io::Error> {
                 return Ok(());
             }
             Err(_e) => {
-                std::thread::sleep(Duration::from_millis(100));
+                std::thread::sleep(Duration::from_millis(1000));
                 continue;
             }
         }
@@ -26,7 +25,7 @@ pub fn wait_for_server_ready() -> Result<(), std::io::Error> {
 
     Err(std::io::Error::new(
         std::io::ErrorKind::TimedOut,
-        "Servidor company no respondió.",
+        "Error de tiempo de espera al conectar.",
     ))
 }
 
@@ -50,7 +49,7 @@ fn test_system_load() {
         .spawn()
         .expect("❌ Error al iniciar el programa servidor 'company'.");
 
-    match wait_for_server_ready() {
+    match wait_for_server_ready(COMPANY_LEADER_PORT as u32) {
         Ok(()) => {
             performance_info!("✅ Servidor levantado.");
         }
@@ -66,12 +65,39 @@ fn test_system_load() {
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Servidor 'company' en línea.");
 
-    // Aquí iría la lógica para ejecutar la prueba de carga real
-    performance_info!("Iniciando prueba de carga básica...");
+    let mut regional_admin = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("regional_admin")
+        .arg("--")
+        .arg("0")
+        .spawn()
+        .expect("❌ Error al iniciar el Admin Regional.");
 
-    server_process
-        .kill()
-        .expect("❌ Fallo al terminar el servidor 'company'.");
+    match wait_for_server_ready(REGIONAL_ADMIN_PORT + 1) {
+        Ok(()) => {
+            performance_info!("✅ Admin Regional levantado.");
+        }
+        Err(e) => {
+            regional_admin
+                .kill()
+                .expect("❌ Fallo al levantar Admin Regional.");
+
+            server_process
+                .kill()
+                .expect("❌ Fallo al levantar Admin Regional.");
+
+            performance_error!("❌ Fallo de sincronización: {}", e);
+            panic!("❌ No se pudo conectar el Admin Regional con el Servidor.");
+        }
+    };
+
+    std::thread::sleep(Duration::from_secs(3));
+    performance_info!("✅ Admin Regional levantado.");
+
+    regional_admin.kill().expect("Cerrando Admin Regional.");
+
+    server_process.kill().expect("Cerrando Servidor.");
 
     // assert!(
     //     output.status.success(),
