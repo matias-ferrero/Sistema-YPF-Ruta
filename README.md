@@ -73,16 +73,16 @@ En el ejemplo anterior:
 
 ### 2. **Administrador Regional (Regional Admin)**
 
-Inicia un administrador regional en el puerto especificado:
+Inicia un administrador regional en la provincia especificada según el id:
 
 ```bash
-cargo run --package regional_admin -- <regional_admin_id>
+cargo run --package regional_admin -- <province_id>
 ```
 
 Ejemplo:
 
 ```bash
-cargo run --package regional_admin -- 1
+cargo run --package regional_admin -- 0
 ```
 
 ### 3. **Empresa Handler (CompanyHandler)**
@@ -112,13 +112,13 @@ cargo run --package company_admin -- 100
 Simula una tarjeta que solicita carga de combustible:
 
 ```bash
-cargo run --package card -- <company_id> <card_id>
+cargo run --package card -- <company_id> <card_id> --province <id> --station <id>
 ```
 
 Ejemplo:
 
 ```bash
-cargo run --package card -- 100 1
+cargo run --package card -- 99 111 --province 0 --station 3
 ```
 
 ---
