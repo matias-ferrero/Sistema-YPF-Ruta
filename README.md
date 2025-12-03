@@ -111,7 +111,7 @@ cargo run --package company_admin -- 100
 Simula una tarjeta que solicita carga de combustible:
 
 ```bash
-cargo run --package card -- <company_id> <card_id>
+cargo run --package card -- <company_id> <card_id> --province <province_id> --station <station_id>
 ```
 
 Ejemplo:

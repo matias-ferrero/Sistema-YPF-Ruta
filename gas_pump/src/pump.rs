@@ -239,7 +239,7 @@ impl Pump {
             self.initialize_election_channel();
         }
         let is_ready = self.election.is_some();
-        if (!is_ready) {
+        if !is_ready {
             election_info!("Election initialization failed for pump {}", self.address);
         }
         is_ready
@@ -380,8 +380,8 @@ impl Pump {
         // First, read the message type to determine how to handle the connection
         let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
             Ok(mt) => mt,
-            Err(e) => {
-                error!("Failed to read msg type from {}: {}", peer_addr, e);
+            Err(_) => {
+                // error!("Failed to read msg type from {}: {}", peer_addr, e);
                 return;
             }
         };

@@ -1,9 +1,21 @@
 {
-  "balance": 483940,
+  "balance": 451820,
   "cards": {
     "1": {
-      "saldo_actual": 33940,
+      "saldo_actual": 200820,
       "gastos_recientes": [
+        {
+          "company_id": 0,
+          "card_id": 1,
+          "total": 16060,
+          "date": "2025-12-02"
+        },
+        {
+          "company_id": 0,
+          "card_id": 1,
+          "total": 16060,
+          "date": "2025-12-02"
+        },
         {
           "company_id": 0,
           "card_id": 1,

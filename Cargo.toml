@@ -8,5 +8,4 @@ members = [
     "company_admin",
     "regional_admin",
     "tests",
-    "system_load"
 ]

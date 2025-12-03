@@ -16,6 +16,8 @@ use std::time::Duration;
 #[allow(dead_code)]
 const CANT_REGIONAL_ADMINS: u32 = 16;
 #[allow(dead_code)]
+const CANT_STATIONS: u32 = 16;
+#[allow(dead_code)]
 const CANT_COMPANYS: u32 = 10;
 
 pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
@@ -49,7 +51,7 @@ pub fn close_ypf_system(
     server_process: Child,
     company_admins: Option<Vec<Child>>,
     regional_admins: Option<Vec<Child>>,
-    pump: Option<Child>,
+    pumps: Option<Vec<Child>>,
     card: Option<Child>,
 ) {
     performance_info!("Cerrando el Sistema YPF...");
@@ -66,16 +68,20 @@ pub fn close_ypf_system(
             match kill_child_process(admin, "Admin Empresa") {
                 Ok(()) => performance_info!("✅ Admin Empresa cerrado."),
                 Err(kill_err) => {
-                    performance_error!("❌ Error al cerrar el Admin Empresa: {}", kill_err)
+                    performance_error!("❌ Error al cerrar un Admin Empresa: {}", kill_err)
                 }
             }
         }
     }
 
-    if let Some(pump) = pump {
-        match kill_child_process(pump, "Surtidor") {
-            Ok(()) => performance_info!("✅ Surtidor cerrado."),
-            Err(kill_err) => performance_error!("❌ Error al cerrar el Surtidor: {}", kill_err),
+    if let Some(pumps) = pumps {
+        for pump in pumps {
+            match kill_child_process(pump, "Surtidor") {
+                Ok(()) => performance_info!("✅ Surtidor cerrado."),
+                Err(kill_err) => {
+                    performance_error!("❌ Error al cerrar una Estación: {}", kill_err)
+                }
+            }
         }
     }
 
@@ -84,7 +90,7 @@ pub fn close_ypf_system(
             match kill_child_process(admin, "Admin Regional") {
                 Ok(()) => performance_info!("✅ Admin Regional cerrado."),
                 Err(kill_err) => {
-                    performance_error!("❌ Error al cerrar el Admin Regional: {}", kill_err)
+                    performance_error!("❌ Error al cerrar un Admin Regional: {}", kill_err)
                 }
             }
         }
@@ -226,58 +232,89 @@ fn test_system_load() {
 
     performance_info!("Iniciando Surtidor...");
 
-    let province_id = 0;
-    let service_station_id = 1;
-    let pump_index = 0;
-    let port = PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index;
+    let mut pumps: Vec<std::process::Child> = Vec::with_capacity(CANT_STATIONS as usize);
 
-    let pump = std::process::Command::new("cargo")
-        .arg("run")
-        .arg("--package")
-        .arg("gas_pump")
-        .arg("--")
-        .arg("10")
-        .arg("--province")
-        .arg(province_id.to_string())
-        .arg("--station")
-        .arg(service_station_id.to_string())
-        .spawn()
-        .expect("❌ Error al iniciar un Surtidor.");
+    for province_id in 0..CANT_REGIONAL_ADMINS {
+        for service_station_id in 0..(CANT_STATIONS / CANT_REGIONAL_ADMINS) {
+            let pump_index = 0;
+            let amount_of_pumps = 9;
+            let port =
+                PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index;
 
-    match wait_for_server_ready(port) {
-        Ok(()) => {
-            performance_info!("✅ Surtidor levantado en puerto {}.", port);
-        }
-        Err(e) => {
-            performance_error!("❌ Fallo de sincronización con el Surtidor: {}", e);
-
-            // Sleep para probar casos de error.
-            std::thread::sleep(Duration::from_secs(10));
-
-            close_ypf_system(
-                server_process,
-                Some(company_admins),
-                Some(regional_admins),
-                Some(pump),
-                None,
+            performance_info!(
+                "Iniciando {} surtidores en Estación {} en provincia {} en puerto base {}...",
+                amount_of_pumps,
+                service_station_id,
+                province_id,
+                port
             );
 
-            panic!("❌ No se pudo iniciar el Surtidor.");
+            let pump_process = std::process::Command::new("cargo")
+                .arg("run")
+                .arg("--package")
+                .arg("gas_pump")
+                .arg("--")
+                .arg(amount_of_pumps.to_string())
+                .arg("--province")
+                .arg(province_id.to_string())
+                .arg("--station")
+                .arg(service_station_id.to_string())
+                .spawn()
+                .expect("❌ Error al iniciar un Surtidor.");
+
+            match wait_for_server_ready(port) {
+                Ok(()) => {
+                    performance_info!(
+                        "✅ Estación {} en provincia {} levantada en puerto {}.",
+                        service_station_id,
+                        province_id,
+                        port
+                    );
+                    pumps.push(pump_process);
+                }
+                Err(e) => {
+                    performance_error!(
+                        "❌ Fallo de sincronización con la Estación {} en provincia {}: {}",
+                        service_station_id,
+                        province_id,
+                        e
+                    );
+
+                    // Sleep para probar casos de error.
+                    std::thread::sleep(Duration::from_secs(10));
+
+                    close_ypf_system(
+                        server_process,
+                        Some(company_admins),
+                        Some(regional_admins),
+                        Some(pumps),
+                        None,
+                    );
+
+                    panic!("❌ No se pudo iniciar las Estaciones.");
+                }
+            };
         }
-    };
+    }
+
+    let province_id = 0;
+    let service_station_id = 1;
 
     std::thread::sleep(Duration::from_secs(3));
     performance_info!("✅ Los Surtidores están levantados.");
 
     performance_info!("Iniciando Tarjeta");
 
+    let company_id = 0;
+    let card_id = 1;
+
     let mut card = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
         .arg("card")
         .arg("--")
-        .arg("0")
-        .arg("1")
+        .arg(company_id.to_string())
+        .arg(card_id.to_string())
         .arg("--province")
         .arg(province_id.to_string())
         .arg("--station")
@@ -293,7 +330,13 @@ fn test_system_load() {
         _ => {
             performance_error!("❌ Tarjeta falló.");
 
-            close_ypf_system(server_process, Some(company_admins), None, None, None);
+            close_ypf_system(
+                server_process,
+                Some(company_admins),
+                Some(regional_admins),
+                Some(pumps),
+                Some(card),
+            );
 
             panic!("❌ Error al levantar la Tarjeta.");
         }
@@ -324,7 +367,7 @@ fn test_system_load() {
         server_process,
         Some(company_admins),
         Some(regional_admins),
-        Some(pump),
+        Some(pumps),
         Some(card),
     );
 
