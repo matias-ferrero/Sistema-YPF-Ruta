@@ -1,28 +1,45 @@
 {
-  "balance": 451820,
+  "balance": 0,
   "cards": {
+    "8": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "3": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "7": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "2": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
     "1": {
-      "saldo_actual": 200820,
-      "gastos_recientes": [
-        {
-          "company_id": 0,
-          "card_id": 1,
-          "total": 16060,
-          "date": "2025-12-02"
-        },
-        {
-          "company_id": 0,
-          "card_id": 1,
-          "total": 16060,
-          "date": "2025-12-02"
-        },
-        {
-          "company_id": 0,
-          "card_id": 1,
-          "total": 16060,
-          "date": "2025-12-02"
-        }
-      ]
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "9": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "0": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "4": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "5": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
+    },
+    "6": {
+      "saldo_actual": 0,
+      "gastos_recientes": []
     }
   },
   "pending_confirmations": {}

@@ -10,11 +10,11 @@ fn print_usage() {
     println!(
         "Usage: cargo run --package card -- <company_id> <card_id> --province <province_id> --station <station_id>"
     );
-    println!("");
+    println!();
     println!("Examples:");
     println!("  cargo run --package card -- 1 100 --province 0 --station 5");
     println!("  cargo run --package card -- 2 200 --province 3 --station 10");
-    println!("");
+    println!();
     println!("Available provinces (0-15):");
     println!("  0: Buenos Aires     8: Mendoza");
     println!("  1: Catamarca        9: Misiones");
@@ -24,7 +24,7 @@ fn print_usage() {
     println!("  5: Formosa         13: Santa Cruz");
     println!("  6: Jujuy           14: Santiago del Estero");
     println!("  7: La Pampa        15: Tierra del Fuego");
-    println!("");
+    println!();
     println!("Stations: 0-99 per province");
 }
 

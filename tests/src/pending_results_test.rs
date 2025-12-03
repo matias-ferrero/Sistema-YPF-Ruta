@@ -255,7 +255,7 @@ async fn test_card_reconnection_with_pending_result() {
             pump_addr.do_send(StorePendingCardResult {
                 card_id: test_card_id,
                 result: pending_result.clone(),
-                card_address: format!("127.0.0.1:{}", 20000 + test_card_id),
+                card_address: format!("127.0.0.1:{}", 40000 + test_card_id),
             });
 
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -358,7 +358,7 @@ async fn test_multiple_cards_pending_results() {
                 pump_addr.do_send(StorePendingCardResult {
                     card_id: *card_id,
                     result: GasPumpYPFMessage::FuelComplete { success: *success },
-                    card_address: format!("127.0.0.1:{}", 20000 + card_id),
+                    card_address: format!("127.0.0.1:{}", 40000 + card_id),
                 });
             }
 
@@ -419,7 +419,7 @@ async fn test_pending_result_cleanup_on_pump_restart() {
                 pump_addr.do_send(StorePendingCardResult {
                     card_id,
                     result: GasPumpYPFMessage::FuelComplete { success: true },
-                    card_address: format!("127.0.0.1:{}", 20000 + card_id),
+                    card_address: format!("127.0.0.1:{}", 40000 + card_id),
                 });
             }
 
@@ -482,7 +482,7 @@ async fn test_regional_admin_sequential_failover() {
             pump_addr.do_send(StorePendingCardResult {
                 card_id: test_card_id,
                 result: pending_result,
-                card_address: format!("127.0.0.1:{}", 20000 + test_card_id),
+                card_address: format!("127.0.0.1:{}", 40000 + test_card_id),
             });
 
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -562,7 +562,7 @@ async fn test_regional_admin_sequential_failover_with_connection_test() {
             pump_addr.do_send(StorePendingCardResult {
                 card_id: test_card_id,
                 result: pending_result,
-                card_address: format!("127.0.0.1:{}", 20000 + test_card_id),
+                card_address: format!("127.0.0.1:{}", 40000 + test_card_id),
             });
 
             tokio::time::sleep(Duration::from_millis(100)).await;
