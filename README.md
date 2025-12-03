@@ -92,6 +92,28 @@ En el ejemplo anterior:
 -   Pump 3: puerto 10033 (10000 + 0×1000 + 3×10 + 3)
 -   Pump 4: puerto 10034 (10000 + 0×1000 + 3×10 + 4) - **LÍDER**
 
+### 2. **Administrador Regional (Regional Admin)**
+
+Inicia un administrador regional en la provincia especificada según el id:
+
+```bash
+cargo run --package regional_admin -- <province_id>
+```
+
+Ejemplo:
+
+```bash
+cargo run --package regional_admin -- 0
+```
+
+### 3. **Empresa Handler (CompanyHandler)**
+
+Inicia el handler principal de una empresa:
+
+```bash
+cargo run --package company
+```
+
 ### 4. **Administrador de Empresa (CompanyAdminActor)**
 
 Inicia el cliente administrador para interactuar con la empresa:
@@ -117,7 +139,7 @@ cargo run --package card -- <company_id> <card_id> --province <province_id> --st
 Ejemplo:
 
 ```bash
-cargo run --package card -- 100 1
+cargo run --package card -- 99 111 --province 0 --station 3
 ```
 
 ---

@@ -948,7 +948,7 @@ impl Pump {
         };
 
         let my_address = self.address.clone();
-        let service_station_id = self.service_station_id.clone();
+        let service_station_id = self.service_station_id;
         let total_admins = self.regional_admin_addrs.len();
         let current_index = self.current_regional_admin_index;
 
@@ -1846,7 +1846,7 @@ impl Handler<Expense> for Pump {
         let regional_admin_connection = self.regional_admin_connection.clone();
         let pump_address = self.address.clone();
         let expense = msg.clone();
-        let service_station_id = self.service_station_id.clone();
+        let service_station_id = self.service_station_id;
         let addr_pumps = self.addr_pumps.clone();
         let my_id = self.get_my_id();
         let self_addr = self.self_addr.clone();
@@ -1974,7 +1974,7 @@ impl Handler<ExpenseWithOrigin> for Pump {
         let regional_admin_connection = self.regional_admin_connection.clone();
         let pump_address = msg.originating_pump.clone();
         let expense = msg.expense.clone();
-        let service_station_id = self.service_station_id.clone();
+        let service_station_id = self.service_station_id;
         let addr_pumps = self.addr_pumps.clone();
         let my_id = self.get_my_id();
         let self_addr = self.self_addr.clone(); // Clone instead of moving
