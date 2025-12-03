@@ -380,8 +380,8 @@ impl Pump {
         // First, read the message type to determine how to handle the connection
         let msg_type = match TCPProtocol::receive_msg_type_from_reader(&mut reader).await {
             Ok(mt) => mt,
-            Err(e) => {
-                error!("Failed to read msg type from {}: {}", peer_addr, e);
+            Err(_) => {
+                // error!("Failed to read msg type from {}: {}", peer_addr, e);
                 return;
             }
         };

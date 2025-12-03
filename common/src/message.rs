@@ -133,6 +133,7 @@ pub enum CompanyMessage {
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
+#[allow(dead_code)]
 pub struct CardReconnect {
     pub card_id: u32,
 }

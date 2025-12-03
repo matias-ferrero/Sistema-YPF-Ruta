@@ -140,3 +140,36 @@ macro_rules! company_error {
         }
     };
 }
+
+#[macro_export]
+macro_rules! performance_info {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::info;
+            info!("{}", format!($($arg)*).blue().bold())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! performance_debug {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::debug;
+            debug!("{}", format!($($arg)*).blue())
+        }
+    };
+}
+
+#[macro_export]
+macro_rules! performance_error {
+    ($($arg:tt)*) => {
+        {
+            use colored::Colorize;
+            use log::error;
+            error!("{}", format!($($arg)*).red().bold())
+        }
+    };
+}

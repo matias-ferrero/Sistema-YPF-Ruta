@@ -107,6 +107,7 @@ impl SendToRegionalAdmin {
 // In your message.rs file
 #[derive(Message, Debug, Clone, Serialize, Deserialize)]
 #[rtype(result = "()")]
+#[allow(dead_code)]
 pub struct SendToClient<T> {
     pub content: T,
 }
@@ -131,6 +132,7 @@ pub enum PumpMessage {
 
 /// QUIC connection request message
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[allow(dead_code)]
 pub struct QuicConnectionRequest {
     pub sender_port: u32,
     pub connection_type: QuicConnectionType,
@@ -148,6 +150,7 @@ pub enum QuicConnectionType {
 
 /// QUIC response wrapper
 #[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+#[allow(dead_code)]
 pub struct QuicResponse<T> {
     pub sender_port: u32,
     pub success: bool,

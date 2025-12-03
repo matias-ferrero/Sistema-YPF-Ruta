@@ -37,7 +37,7 @@ impl Card {
             company_id,
             card_id,
             gas_pump_address: gas_pump_address.to_string(),
-            card_address: format!("{}:{}", "127.0.0.1", card_id + 20000),
+            card_address: format!("{}:{}", "127.0.0.1", card_id + 40000),
             fuel_complete_sender,
             tcp_writer: None,
             reader_task_cancel_token: None,

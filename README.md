@@ -37,7 +37,28 @@
 El sistema está compuesto por varios binarios independientes que se comunican entre sí.  
 A continuación se explica cómo iniciar cada uno y los parámetros principales:
 
-### 1. **Estación de Servicio (Gas Pump)**
+### 1. **Servidor con Empresa Handlers (CompanyHandlers)**
+
+Inicia el handler principal de una empresa:
+```bash
+cargo run --package company
+```
+
+### 2. **Administrador Regional (Regional Admin)**
+
+Inicia un administrador regional en la provincia con id especificado:
+
+```bash
+cargo run --package regional_admin -- <province_id>
+```
+
+Ejemplo para Buenos Aires:
+
+```bash
+cargo run --package regional_admin -- 0
+```
+
+### 3. **Estación de Servicio (Gas Pump)**
 
 Inicia una estación con N surtidores (uno será líder):
 
@@ -112,7 +133,7 @@ cargo run --package company_admin -- 100
 Simula una tarjeta que solicita carga de combustible:
 
 ```bash
-cargo run --package card -- <company_id> <card_id> --province <id> --station <id>
+cargo run --package card -- <company_id> <card_id> --province <province_id> --station <station_id>
 ```
 
 Ejemplo:
@@ -187,64 +208,71 @@ cargo run --package gas_pump -- 3 --province 3 --station 5
 ## Running All Tests
 
 ```bash
-RUST_LOG=info cargo test -p integration-tests -- --nocapture
+RUST_LOG=info cargo test -p tests -- --nocapture
 ```
 
 ## Running Specific Tests
 
+### Performance Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
+```
+
 ### End-to-End System Tests
 
 ```bash
-RUST_LOG=info cargo test -p integration-tests test_complete_system_end_to_end -- --nocapture
-RUST_LOG=info cargo test -p integration-tests test_system_resilience -- --nocapture
+RUST_LOG=info cargo test -p tests test_complete_system_end_to_end -- --nocapture
+RUST_LOG=info cargo test -p tests test_system_resilience -- --nocapture
 ```
 
 ## Runnning test for tolenrencia a fallo cuando tarjeta se cae
 
 ```bash
-RUST_LOG=info cargo test -p integration-tests test_pump_pending_result_buffer_on_card_reconnect
+RUST_LOG=info cargo test -p tests test_pump_pending_result_buffer_on_card_reconnect
 
 # Run all pending results tests
-RUST_LOG=info cargo test -p integration-tests pending_results_test -- --nocapture
+RUST_LOG=info cargo test -p tests pending_results_test -- --nocapture
 
 # Run just the failover tests
-RUST_LOG=info cargo test -p integration-tests test_regional_admin_failover -- --nocapture
+RUST_LOG=info cargo test -p tests test_regional_admin_failover -- --nocapture
 ```
 
 ### Bully Algorithm Tests
 
 ```bash
-RUST_LOG=info cargo test -p integration-tests test_global_bully_algorithm -- --nocapture
-RUST_LOG=info cargo test -p integration-tests bully -- --nocapture
+RUST_LOG=info cargo test -p tests test_global_bully_algorithm -- --nocapture
+RUST_LOG=info cargo test -p tests bully -- --nocapture
 ```
 
 ### Expense Processing Tests
 
 ```bash
-RUST_LOG=info cargo test -p integration-tests test_expense_consistency_during_leader_changes -- --nocapture
-RUST_LOG=info cargo test -p integration-tests expense -- --nocapture
+RUST_LOG=info cargo test -p tests test_expense_consistency_during_leader_changes -- --nocapture
+RUST_LOG=info cargo test -p tests expense -- --nocapture
 ```
 
 ### Communication Tests (Run individually to avoid port conflicts)
 
 ```bash
-cargo test -p integration-tests test_company_expense_processing -- --nocapture
-cargo test -p integration-tests test_card_pump_communication_only -- --nocapture
-cargo test -p integration-tests test_regional_admin_pump_connection -- --nocapture
+cargo test -p tests test_company_expense_processing -- --nocapture
+cargo test -p tests test_card_pump_communication_only -- --nocapture
+cargo test -p tests test_regional_admin_pump_connection -- --nocapture
 ```
 
 ### Integration Tests by Category
 
 ```bash
 # All bully algorithm tests
-RUST_LOG=info cargo test -p integration-tests bully -- --nocapture
+RUST_LOG=info cargo test -p tests bully -- --nocapture
 
 # All expense recovery tests
-RUST_LOG=info cargo test -p integration-tests expense -- --nocapture
+RUST_LOG=info cargo test -p tests expense -- --nocapture
 
 # All integration tests
-RUST_LOG=info cargo test -p integration-tests integration -- --nocapture
+RUST_LOG=info cargo test -p tests integration -- --nocapture
 ```
+
 
 ### Listing Available Tests
 
