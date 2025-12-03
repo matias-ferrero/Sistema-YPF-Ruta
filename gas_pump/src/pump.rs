@@ -1256,7 +1256,6 @@ impl Pump {
     /// Start QUIC listener specifically for pump-to-pump communication
     pub fn start_quic_listener_for_pumps(&self, pump_addr: Addr<Pump>) {
         let pump_quic_address = self.get_pump_quic_address();
-        let service_station_id = self.service_station_id;
 
         tokio::spawn(async move {
             let server_config = match Pump::configure_server() {
@@ -1267,43 +1266,10 @@ impl Pump {
                 }
             };
 
-            // Add exponential backoff if QUIC listener fails
-            let mut retry_attempts = 0;
-            loop {
-                match Pump::run_pump_quic_listener(
-                    pump_quic_address.clone(),
-                    pump_addr.clone(),
-                    server_config.clone(),
-                )
-                .await
-                {
-                    Ok(()) => {
-                        election_info!(
-                            "PUMP QUIC listener for station {} completed normally",
-                            service_station_id
-                        );
-                        break;
-                    }
-                    Err(e) if retry_attempts < 3 => {
-                        retry_attempts += 1;
-                        let delay = Duration::from_millis(500 * retry_attempts);
-                        election_info!(
-                            "PUMP QUIC listener for station {} failed (attempt {}): {}, retrying in {:?}",
-                            service_station_id,
-                            retry_attempts,
-                            e,
-                            delay
-                        );
-                        tokio::time::sleep(delay).await;
-                    }
-                    Err(e) => {
-                        error!(
-                            "PUMP QUIC listener for station {} failed permanently after {} attempts: {}",
-                            service_station_id, retry_attempts, e
-                        );
-                        break;
-                    }
-                }
+            if let Err(e) =
+                Pump::run_pump_quic_listener(pump_quic_address, pump_addr, server_config).await
+            {
+                error!("Pump QUIC listener failed: {}", e);
             }
         });
     }
@@ -1317,12 +1283,8 @@ impl Pump {
             .and_then(|p| p.parse::<u32>().ok())
             .unwrap_or(10000);
 
-        // Use a more sophisticated port allocation strategy:
-        // QUIC port = base_port + (service_station_id * 1000) + 10000
-        // This ensures each service station gets its own port range
-        let quic_port = base_port + (self.service_station_id * 1000) + 10000;
-
-        format!("127.0.0.1:{}", quic_port)
+        // Use +100 offset instead of +1000 to avoid conflicts
+        format!("127.0.0.1:{}", base_port + 100)
     }
 
     /// QUIC listener specifically for pump-to-pump messages
@@ -1333,35 +1295,8 @@ impl Pump {
     ) -> anyhow::Result<()> {
         election_info!("Starting PUMP QUIC server on {}", address);
 
-        // Try to bind with retry mechanism for port conflicts
-        let mut bind_attempts = 0;
-        let endpoint = loop {
-            match Endpoint::server(server_config.clone(), address.parse()?) {
-                Ok(ep) => {
-                    election_info!("PUMP QUIC server bound to {}", address);
-                    break ep;
-                }
-                Err(e) if bind_attempts < 3 => {
-                    bind_attempts += 1;
-                    election_info!(
-                        "QUIC bind attempt {} failed for {}: {}, retrying...",
-                        bind_attempts,
-                        address,
-                        e
-                    );
-                    tokio::time::sleep(Duration::from_millis(100 * bind_attempts)).await;
-                    continue;
-                }
-                Err(e) => {
-                    return Err(anyhow::anyhow!(
-                        "Failed to bind QUIC after {} attempts to {}: {}",
-                        bind_attempts,
-                        address,
-                        e
-                    ));
-                }
-            }
-        };
+        let endpoint = Endpoint::server(server_config, address.parse()?)?;
+        election_info!("PUMP QUIC server bound to {}", address);
 
         while let Some(connecting) = endpoint.accept().await {
             let pump = pump_addr.clone();
@@ -1510,86 +1445,45 @@ impl Pump {
         let base_port =
             Self::extract_port_from_address(target_address).ok_or("Invalid target address")?;
 
-        // Extract service station ID from the target address
-        // This is a simplified approach - in a real system you'd pass the service_station_id
-        // For now, we'll calculate it based on the port range
-        let service_station_id = if base_port >= 20000 {
-            (base_port - 20000) / 10 // Assuming each station has 10 pumps starting from 20000
-        } else if base_port >= 10000 {
-            (base_port - 10000) / 10 // Assuming each station has 10 pumps starting from 10000
-        } else {
-            0
-        };
-
-        // Use the same port calculation as get_pump_quic_address
-        let target_quic_port = base_port + (service_station_id * 1000) + 10000;
+        // Use a smaller offset that won't conflict with other stations
+        // Since each station has only 10 pumps (0-9), use +100 offset
+        let target_quic_port = base_port + 100;
 
         let target_quic_addr = format!("127.0.0.1:{}", target_quic_port);
 
         election_debug!(
-            "Sending QUIC message to pump {} (QUIC port: {}, station_id: {})",
+            "Sending QUIC message to pump {} (QUIC port: {})",
             target_address,
-            target_quic_port,
-            service_station_id
+            target_quic_port
         );
 
-        // Create client endpoint with retry mechanism for port conflicts
-        let mut bind_attempts = 0;
-        let endpoint = loop {
-            let bind_addr = if bind_attempts == 0 {
-                "0.0.0.0:0".parse()
-            } else {
-                // Try different client bind addresses if there are conflicts
-                format!(
-                    "0.0.0.0:{}",
-                    40000 + (bind_attempts * 100) + (service_station_id * 10)
-                )
-                .parse()
-            };
+        // ... rest of the function remains the same
+        // Create client endpoint
+        let bind_addr = "0.0.0.0:0"
+            .parse()
+            .map_err(|e| format!("Invalid bind address: {}", e))?;
 
-            match bind_addr {
-                Ok(addr) => match Endpoint::client(addr) {
-                    Ok(ep) => break ep,
-                    Err(e) => {
-                        if bind_attempts < 5 {
-                            bind_attempts += 1;
-                            continue;
-                        } else {
-                            return Err(format!(
-                                "Failed to create client endpoint after {} attempts: {}",
-                                bind_attempts, e
-                            ));
-                        }
-                    }
-                },
-                Err(e) => return Err(format!("Invalid bind address: {}", e)),
-            }
-        };
-
+        let mut endpoint = Endpoint::client(bind_addr)
+            .map_err(|e| format!("Failed to create client endpoint: {}", e))?;
         let client_config = rustls::ClientConfig::builder()
             .with_safe_defaults()
             .with_custom_certificate_verifier(std::sync::Arc::new(SkipServerVerification))
             .with_no_client_auth();
 
-        let mut endpoint = endpoint;
         endpoint.set_default_client_config(quinn::ClientConfig::new(std::sync::Arc::new(
             client_config,
         )));
 
-        // Connect and send with timeout and retry
+        // Connect and send
         let target_socket_addr = target_quic_addr
             .parse()
             .map_err(|e| format!("Invalid target address {}: {}", target_quic_addr, e))?;
 
-        let connection = tokio::time::timeout(
-            Duration::from_secs(5),
-            endpoint
-                .connect(target_socket_addr, "localhost")
-                .map_err(|e| format!("Failed to connect: {}", e))?,
-        )
-        .await
-        .map_err(|_| "Connection timeout".to_string())?
-        .map_err(|e| format!("Connection failed: {}", e))?;
+        let connection = endpoint
+            .connect(target_socket_addr, "localhost")
+            .map_err(|e| format!("Failed to connect: {}", e))?
+            .await
+            .map_err(|e| format!("Connection failed: {}", e))?;
 
         let mut stream = connection
             .open_uni()
@@ -1609,7 +1503,7 @@ impl Pump {
             .await
             .map_err(|e| format!("Stream finish failed: {}", e))?;
 
-        election_debug!("QUIC message sent to pump {}", target_quic_addr);
+        election_debug!(" QUIC message sent to pump {}", target_quic_addr);
         Ok(())
     }
 
