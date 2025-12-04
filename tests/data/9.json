@@ -1,34 +1,59 @@
 {
-  "balance": 187152,
+  "balance": 171092,
   "cards": {
-    "4": {
-      "saldo_actual": 17751,
+    "1": {
+      "saldo_actual": 185546,
       "gastos_recientes": [
         {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
           "company_id": 9,
-          "card_id": 4,
+          "card_id": 1,
           "total": 1606,
           "date": "2025-12-04"
         }
       ]
     },
     "7": {
-      "saldo_actual": 17269,
+      "saldo_actual": 17591,
       "gastos_recientes": [
         {
-          "company_id": 9,
+          "company_id": 5,
           "card_id": 7,
-          "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "2": {
-      "saldo_actual": 195182,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 2,
           "total": 1606,
           "date": "2025-12-04"
         }
@@ -38,19 +63,43 @@
       "saldo_actual": 195182,
       "gastos_recientes": [
         {
-          "company_id": 9,
+          "company_id": 5,
           "card_id": 3,
           "total": 1606,
           "date": "2025-12-04"
         }
       ]
     },
-    "1": {
-      "saldo_actual": 195182,
+    "2": {
+      "saldo_actual": 188758,
       "gastos_recientes": [
         {
+          "company_id": 5,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
+          "company_id": 5,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-04"
+        },
+        {
           "company_id": 9,
-          "card_id": 1,
+          "card_id": 2,
           "total": 1606,
           "date": "2025-12-04"
         }
@@ -60,8 +109,19 @@
       "saldo_actual": 17912,
       "gastos_recientes": [
         {
-          "company_id": 9,
+          "company_id": 5,
           "card_id": 5,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "4": {
+      "saldo_actual": 195182,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 4,
           "total": 1606,
           "date": "2025-12-04"
         }

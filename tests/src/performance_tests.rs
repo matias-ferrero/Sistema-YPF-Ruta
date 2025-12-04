@@ -15,15 +15,15 @@ use std::time::Duration;
 
 // Cambiar las constantes para test más pequeño
 #[allow(dead_code)]
-const CANT_REGIONAL_ADMINS: u32 = 2; // Reducir de 16 a 2
+const CANT_REGIONAL_ADMINS: u32 = 16; // Reducir de 16 a 2
 #[allow(dead_code)]
-const CANT_STATIONS: u32 = 4; // Reducir de 70 a 4
+const CANT_STATIONS: u32 = 20; // Reducir de 70 a 4
 #[allow(dead_code)]
-const CANT_COMPANYS: u32 = 2; // Reducir de 10 a 2
+const CANT_COMPANYS: u32 = 10; // Reducir de 10 a 2
 #[allow(dead_code)]
-const CANT_CARDS: u32 = 4; // Reducir de 70 a 4
+const CANT_CARDS: u32 = 20; // Aumentar de 4 a 20
 #[allow(dead_code)]
-const CANT_CARDS_STRESS: u32 = 4;
+const CANT_CARDS_STRESS: u32 = 20;
 /*
 #[allow(dead_code)]
 const CANT_REGIONAL_ADMINS: u32 = 16;
@@ -456,7 +456,7 @@ fn test_system_load() {
     }
 
     // Aumentar tiempo de espera para que las transacciones se completen
-    std::thread::sleep(Duration::from_secs(120)); // Aumentar de 60 a 120 segundos
+    std::thread::sleep(Duration::from_secs(300)); // Aumentar de 120 a 300 segundos
     performance_info!("Cerrando el Sistema YPF...");
 
     close_ypf_system(
