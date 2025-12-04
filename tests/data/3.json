@@ -1,0 +1,34 @@
+{
+  "balance": 195182000,
+  "cards": {
+    "7": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "3": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "4": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "6": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "2": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "1": {
+      "saldo_actual": 195182,
+      "gastos_recientes": []
+    },
+    "5": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    }
+  },
+  "pending_confirmations": {}
+}

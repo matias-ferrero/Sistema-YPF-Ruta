@@ -1,39 +1,33 @@
 {
-  "balance": 4993576,
+  "balance": 195182000,
   "cards": {
-    "0": {
-      "saldo_actual": 196788,
-      "gastos_recientes": [
-        {
-          "company_id": 2,
-          "card_id": 0,
-          "total": 1606,
-          "date": "2025-12-03"
-        },
-        {
-          "company_id": 2,
-          "card_id": 0,
-          "total": 1606,
-          "date": "2025-12-03"
-        }
-      ]
+    "3": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
     },
     "1": {
-      "saldo_actual": 196788,
-      "gastos_recientes": [
-        {
-          "company_id": 2,
-          "card_id": 1,
-          "total": 1606,
-          "date": "2025-12-03"
-        },
-        {
-          "company_id": 2,
-          "card_id": 1,
-          "total": 1606,
-          "date": "2025-12-03"
-        }
-      ]
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    },
+    "2": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    },
+    "4": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    },
+    "7": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    },
+    "5": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
+    },
+    "6": {
+      "saldo_actual": 1951820,
+      "gastos_recientes": []
     }
   },
   "pending_confirmations": {}

@@ -1,0 +1,101 @@
+{
+  "balance": 187152,
+  "cards": {
+    "5": {
+      "saldo_actual": 17912,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 5,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "7": {
+      "saldo_actual": 17591,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 7,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "1": {
+      "saldo_actual": 195182,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "2": {
+      "saldo_actual": 195182,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "4": {
+      "saldo_actual": 195182,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 4,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    },
+    "3": {
+      "saldo_actual": 195182,
+      "gastos_recientes": [
+        {
+          "company_id": 5,
+          "card_id": 3,
+          "total": 1606,
+          "date": "2025-12-04"
+        }
+      ]
+    }
+  },
+  "pending_confirmations": {
+    "127.0.0.1:19010:5:3:1606:2025-12-04": {
+      "pump_address": "127.0.0.1:19010",
+      "expense": {
+        "company_id": 5,
+        "card_id": 3,
+        "total": 1606,
+        "date": "2025-12-04"
+      },
+      "accepted": true,
+      "timestamp": 1764876373,
+      "retry_count": 37,
+      "regional_admin_id": "12",
+      "service_station_id": "1"
+    },
+    "127.0.0.1:25000:5:2:1606:2025-12-04": {
+      "pump_address": "127.0.0.1:25000",
+      "expense": {
+        "company_id": 5,
+        "card_id": 2,
+        "total": 1606,
+        "date": "2025-12-04"
+      },
+      "accepted": true,
+      "timestamp": 1764876398,
+      "retry_count": 27,
+      "regional_admin_id": "13",
+      "service_station_id": "0"
+    }
+  }
+}

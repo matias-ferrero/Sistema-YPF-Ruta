@@ -40,6 +40,7 @@ A continuación se explica cómo iniciar cada uno y los parámetros principales:
 ### 1. **Servidor con Empresa Handlers (CompanyHandlers)**
 
 Inicia el handler principal de una empresa:
+
 ```bash
 cargo run --package company
 ```
@@ -207,6 +208,14 @@ cargo run --package gas_pump -- 3 --province 3 --station 5
 
 ## Running All Tests
 
+Ejecutar test minimal:
+
+```
+RUST_LOG=info cargo test -p tests test_system_minimal -- --nocapture
+
+RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
+```
+
 ```bash
 RUST_LOG=info cargo test -p tests -- --nocapture
 ```
@@ -272,7 +281,6 @@ RUST_LOG=info cargo test -p tests expense -- --nocapture
 # All integration tests
 RUST_LOG=info cargo test -p tests integration -- --nocapture
 ```
-
 
 ### Listing Available Tests
 
