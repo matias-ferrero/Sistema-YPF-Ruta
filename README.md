@@ -336,7 +336,7 @@ _Figura: Diagrama general del sistema YPF Ruta mostrando la interacción entre t
 
 ## Actores (y Entidades)
 
-<img src="./docs/diagramas/DiagActores.jpg">
+<img src="./docs/diagramas/DiagActores.jpg" width="600px">
 
 _Figura: Diagrama de actores._
 
@@ -627,7 +627,7 @@ A continuación se describen los comportamientos implementados y las medidas de 
         - Una vez elegido, el nuevo líder comienza a recibir gastos en `mailbox_expenses_lider`
         - Se evita spam de elecciones mediante debouncing temporal (`last_election`)
 
-<img src="./docs/diagramas/FlujoCaidaEstacion.jpg">
+<img src="./docs/diagramas/FlujoCaidaEstacion.jpg" width="600px">
 
 _Figura: Diagrama de flujo de tolerancia a fallos cuando el Surtidor Líder se cae y el Admin Regional no puede mandarle la confirmación de pago._
 
@@ -641,13 +641,13 @@ _Figura: Diagrama de flujo de tolerancia a fallos cuando el Surtidor Líder se c
         - Ante fallo, cambio automático al siguiente regional admin disponible
         - Reenvío automático de gastos buffereados una vez conectado al nuevo regional
 
-<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoGasPumpLeader.jpg">
+<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoGasPumpLeader.jpg" width="600px">
 
 _Figura: Diagrama de flujo de tolerancia a fallos cuando el Administrador Regional se cae (perspectiva del Surtidor Líder)._
 
 ---
 
-<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoServer.jpg">
+<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoServer.jpg" width="600px">
 
 _Figura: Diagrama de flujo de tolerancia a fallos cuando el Administrador Regional se cae (perspectiva del Servidor)._
 
