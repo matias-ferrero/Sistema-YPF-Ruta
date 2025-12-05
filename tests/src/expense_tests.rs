@@ -34,7 +34,7 @@ async fn test_expense_recovery_basic() {
 #[tokio::test]
 async fn test_expense_consistency_during_crash() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     crash_info!("TEST: Expense Consistency During Crash");
@@ -69,7 +69,7 @@ async fn test_expense_consistency_during_crash() {
 #[tokio::test]
 async fn test_high_volume_expenses() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     fuel_info!("TEST: High Volume Expense Processing");
