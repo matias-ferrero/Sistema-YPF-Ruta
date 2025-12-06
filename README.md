@@ -96,21 +96,7 @@ En el ejemplo anterior:
 -   Pump 3: puerto 10033 (10000 + 0×1000 + 3×10 + 3)
 -   Pump 4: puerto 10034 (10000 + 0×1000 + 3×10 + 4) - **LÍDER**
 
-### 2. **Administrador Regional (Regional Admin)**
-
-Inicia un administrador regional en la provincia especificada según el id:
-
-```bash
-cargo run --package regional_admin -- <province_id>
-```
-
-Ejemplo:
-
-```bash
-cargo run --package regional_admin -- 0
-```
-
-### 3. **Empresa Handler (CompanyHandler)**
+### 4. **Empresa Handler (CompanyHandler)**
 
 Inicia el handler principal de una empresa:
 
@@ -184,7 +170,7 @@ cargo run --package gas_pump -- 3 --province 3 --station 5
 2. Se crean N surtidores con puertos calculados automáticamente (sin conflictos ni permisos)
 3. Algoritmo Bully elige al líder (mayor puerto/ID) usando UDP para difusión de mensajes de elección
 4. Tarjetas se conectan a cualquier surtidor vía TCP
-5. Surtidores seguidores reenvían gastos al líder vía mensajes Actix (in-memory entre actores)
+5. Surtidores seguidores reenvían gastos al líder vía mensajes QUIC
 6. Líder consolida gastos y los envía al Administrador Regional vía TCP
 7. Cada estación mantiene su ID único para identificación en el sistema
 
@@ -447,10 +433,10 @@ Cuando una tarjeta solicita carga de combustible:
 
 1. La tarjeta se conecta al surtidor disponible (cualquiera, no necesariamente el líder)
 2. El surtidor **mantiene la conexión TCP abierta** esperando el resultado del pago
-3. Si no es líder, envía `ExpenseWithOrigin` al líder (incluye su dirección para respuesta)
-4. El líder envía el expense al Regional Admin
+3. Si no es líder, envía el gasto (`PumpMessage::Expense`) al líder vía **QUIC**
+4. El líder envía el expense al Regional Admin vía TCP
 5. Company procesa el pago y devuelve `PaymentProcessed` vía Regional Admin
-6. El mensaje `PaymentProcessedResponse` llega al líder
+6. El mensaje `PaymentProcessedResponse` llega al líder vía TCP
 7. Si el líder procesó la solicitud original: responde directamente a la tarjeta
 8. Si fue otro pump: el líder reenvía el mensaje al pump que tiene la conexión activa con la tarjeta (usando `card_pump_mapping`)
 9. El pump con la conexión envía `FuelComplete` a la tarjeta con el resultado real (accepted/rejected)
@@ -491,11 +477,10 @@ struct Pump {
 **Mensajes Manejados:**
 
 -   `TcpFuelRequest { request: FuelRequestData, card_address: String }`: Procesa una solicitud de carga de combustible recibida vía TCP
--   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto
--   `ExpenseWithOrigin { expense: Expense, originating_pump: String }`: (Solo líder) Recibe expense desde otro pump, registra qué pump tiene la conexión con la tarjeta
+-   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto enviado vía QUIC
 -   `PaymentProcessedResponse { accepted: bool, expense: Expense }`: Recibe confirmación de pago desde Regional Admin. Si tiene la conexión con la tarjeta, envía resultado; si es líder, reenvía al pump correcto
 -   `StoreCardResponseChannel { card_id: u32, sender: oneshot::Sender<bool> }`: Almacena canal para notificar resultado de pago a conexión TCP esperando
--   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully
+-   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully (UDP)
 -   `SetLeader { leader_port: u32 }`: Establece quién es el líder actual
 -   `Coordinator { sender_port: u32 }`: Recibe notificación de nuevo coordinador
 -   `GetLeaderInfo { requester_port: u32 }`: Devuelve el puerto del líder actual
@@ -604,13 +589,13 @@ A continuación se describen los comportamientos implementados y las medidas de 
 
 2. **Surtidor (Pump)**
 
-    - **Comportamiento:** Cuando una tarjeta solicita carga vía TCP, la solicitud se procesa directamente en el surtidor que recibe la conexión. El surtidor reenvía el gasto al líder mediante mensajes Actix (comunicación in-memory entre actores). Si el líder no responde, se detecta la falla.
+    - **Comportamiento:** Cuando una tarjeta solicita carga vía TCP, la solicitud se procesa directamente en el surtidor que recibe la conexión. El surtidor reenvía el gasto al líder mediante **QUIC** (comunicación encriptada entre pumps). Si el líder no responde, se detecta la falla.
     - **Acción Implementada:**
         -   Se implementan timeouts en la comunicación con el líder
-        -   Los mensajes Actix proporcionan entrega confiable y ordenada entre actores del mismo proceso
+        -   QUIC proporciona entrega confiable con encriptación TLS 1.3
         -   Al detectar falla del líder, cualquier surtidor puede disparar una elección usando UDP
         -   Los gastos pendientes se mantienen en `buffered_expenses_pump` hasta que haya un nuevo líder
-        -   Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente mediante `recover_pending_expenses()`
+        -   Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente vía QUIC mediante `recover_pending_expenses()`
 
 3. **Surtidor Líder (Estación de Servicio)**
 
