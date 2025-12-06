@@ -35,9 +35,9 @@ pub fn setup_card(i: u32) -> (u32, u32, u32, u32) {
     let stations_per_province = CANT_STATIONS / CANT_REGIONAL_ADMINS; // 64/16 = 4
     let _cards_per_company = CANT_CARDS / CANT_COMPANYS; // 40/10 = 4
 
-    let province_id = (i % CANT_REGIONAL_ADMINS) as u32; // 0-15
-    let service_station_id = ((i / CANT_REGIONAL_ADMINS) % stations_per_province) as u32; // 0-3
-    let company_id = (i % CANT_COMPANYS) as u32; // 0-9
+    let province_id = i % CANT_REGIONAL_ADMINS; // 0-15
+    let service_station_id = (i / CANT_REGIONAL_ADMINS) % stations_per_province; // 0-3
+    let company_id = i % CANT_COMPANYS; // 0-9
     let card_id = (i / CANT_COMPANYS) + 1; // 1-4
 
     (province_id, service_station_id, company_id, card_id)

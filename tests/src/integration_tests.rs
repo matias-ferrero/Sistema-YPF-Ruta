@@ -80,11 +80,6 @@ async fn test_system_resilience() {
                 .await;
         }
 
-        // Induce failure every other cycle
-        /*if cycle % 2 == 0 {
-            network.simulate_leader_crash().await;
-        }*/
-
         network.wait(200).await;
     }
 
@@ -108,13 +103,7 @@ async fn test_extreme_stress() {
     for round in 1..=4 {
         crash_info!("Extreme stress round {}/4", round);
 
-        // Burst of transactions
         network.stress_test_transactions(8).await;
-
-        // Random crash
-        /*  if round % 2 == 1 {
-            network.simulate_leader_crash().await;
-        }*/
 
         network.wait(150).await;
     }

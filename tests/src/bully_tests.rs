@@ -6,7 +6,7 @@ use common::{crash_info, election_info, leader_info};
 #[tokio::test]
 async fn test_global_bully_algorithm() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     election_info!("TEST: Global Bully Algorithm");
@@ -28,7 +28,7 @@ async fn test_global_bully_algorithm() {
 #[tokio::test]
 async fn test_leader_crash_recovery() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     crash_info!("TEST: Leader Crash Recovery");
@@ -47,9 +47,9 @@ async fn test_leader_crash_recovery() {
 }
 
 #[tokio::test]
-async fn test_multiple_elections() {
+async fn test_concurrent_elections() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     election_info!("TEST: Multiple Elections");

@@ -330,7 +330,7 @@ async fn test_card_reconnection_with_pending_result() {
 #[tokio::test]
 async fn test_multiple_cards_pending_results() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     LocalSet::new()
@@ -393,9 +393,9 @@ async fn test_multiple_cards_pending_results() {
 }
 
 #[tokio::test]
-async fn test_pending_result_cleanup_on_pump_restart() {
+async fn test_pending_result_survives_pump_restart() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     LocalSet::new()

@@ -263,15 +263,6 @@ impl Handler<SendPaymentProcessedToPump> for RegionalAdminConnectionActor {
                         });
                     }
                     Err(_) => {
-                       /*  error!(
-                            "❌ Failed to send PaymentProcessed to service_station '{}': {:?}",
-                            service_station_id,
-                            e
-                        );
-                        crash_info!(
-                            "❌ ConnectionActor failed to send to service_station '{}' - connection broken",
-                            service_station_id
-                        );*/
 
                         admin_addr.do_send(SendToPumpFailed {
                             pump_address,

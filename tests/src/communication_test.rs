@@ -36,7 +36,7 @@ use common::{crash_info, election_debug, election_info, fuel_debug, fuel_info, l
 #[tokio::test]
 async fn test_card_pump_communication_only() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     fuel_info!("TEST: Card-Pump Communication");
@@ -66,7 +66,7 @@ async fn test_card_pump_communication_only() {
 #[tokio::test]
 async fn test_regional_admin_pump_connection() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     election_info!("TEST: Regional Admin-Pump Connection");
@@ -98,7 +98,7 @@ async fn test_regional_admin_pump_connection() {
 #[tokio::test]
 async fn test_company_expense_processing() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     fuel_info!("TEST: Company Expense Processing");
@@ -134,9 +134,9 @@ async fn test_company_expense_processing() {
 }
 
 #[tokio::test]
-async fn test_multi_pump_network_communication() {
+async fn test_pump_leader_communication() {
     let _ = env_logger::builder()
-        .filter_level(log::LevelFilter::Info)
+        .filter_level(log::LevelFilter::Off)
         .try_init();
 
     election_info!("TEST: Multi-Pump Network Communication");

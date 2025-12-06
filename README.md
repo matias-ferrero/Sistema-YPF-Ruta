@@ -2,10 +2,14 @@
 
 ## YPF Ruta es un sistema que permite a las empresas centralizar el pago y el control de gasto de combustible para su flota de vehículos.
 
+---
+
 ## Contenidos
 
 -   [Integrantes](#integrantes)
--   [Como correr el programa](#correr)
+-   [Correr el programa](#correr-el-programa)
+-   [Tests](#tests)
+-   [Arquitectura del Sistema](#arquitectura-del-sistema)
 -   [Actores (y Entidades)](#actores-y-entidades)
     -   [Administrador de Empresa](#administrador-de-empresa-companyadminactor)
     -   [Empresa Handler](#empresa-handler-companyhandler)
@@ -93,21 +97,7 @@ En el ejemplo anterior:
 -   Pump 3: puerto 10033 (10000 + 0×1000 + 3×10 + 3)
 -   Pump 4: puerto 10034 (10000 + 0×1000 + 3×10 + 4) - **LÍDER**
 
-### 2. **Administrador Regional (Regional Admin)**
-
-Inicia un administrador regional en la provincia especificada según el id:
-
-```bash
-cargo run --package regional_admin -- <province_id>
-```
-
-Ejemplo:
-
-```bash
-cargo run --package regional_admin -- 0
-```
-
-### 3. **Empresa Handler (CompanyHandler)**
+### 4. **Empresa Handler (CompanyHandler)**
 
 Inicia el handler principal de una empresa:
 
@@ -179,10 +169,10 @@ cargo run --package gas_pump -- 3 --province 3 --station 5
 
 1. **Validación inicial:** Sistema verifica que parámetros estén dentro de rangos permitidos
 2. Se crean N surtidores con puertos calculados automáticamente (sin conflictos ni permisos)
-3. Algoritmo Bully elige al líder (mayor puerto/ID)
+3. Algoritmo Bully elige al líder (mayor puerto/ID) usando UDP para difusión de mensajes de elección
 4. Tarjetas se conectan a cualquier surtidor vía TCP
-5. Surtidores seguidores reenvían gastos al líder vía QUIC
-6. Líder consolida gastos y los envía al Administrador Regional
+5. Surtidores seguidores reenvían gastos al líder vía mensajes QUIC
+6. Líder consolida gastos y los envía al Administrador Regional vía TCP
 7. Cada estación mantiene su ID único para identificación en el sistema
 
 ## Cálculo de Puertos (Sistema Seguro)
@@ -206,7 +196,129 @@ cargo run --package gas_pump -- 3 --province 3 --station 5
 | ...              | ... | ...              | ...                |
 | Tierra del Fuego | 15  | 25000-25999      | 25050-25059        |
 
-## Running All Tests
+## Tests
+
+El sistema incluye una suite completa de tests de integración que validan diferentes aspectos del funcionamiento distribuido.
+
+### Casos de Prueba Cubiertos
+
+**Algoritmo Bully (Leader Election):**
+- `test_global_bully_algorithm`: Verifica elección correcta del líder (mayor ID)
+- `test_leader_crash_recovery`: Valida re-elección automática tras caída del líder
+- `test_concurrent_elections`: Verifica comportamiento con elecciones simultáneas
+- `test_large_network_election`: Prueba elección en redes grandes con múltiples nodos
+
+**Comunicación entre Componentes:**
+- `test_card_pump_communication_only`: Valida protocolo TCP Card ↔ Pump
+- `test_regional_admin_pump_connection`: Verifica conexión Pump ↔ Regional Admin
+- `test_company_expense_processing`: Prueba flujo completo de procesamiento de gastos
+- `test_pump_leader_communication`: Comunicación entre pumps y líder
+- `test_communication_during_leader_change`: Comunicación durante cambio de líder
+- `test_stress_communication`: Manejo de múltiples solicitudes bajo carga (20 transacciones)
+- `test_complete_communication_flow`: Flujo completo de comunicación del sistema
+
+**Integración End-to-End:**
+- `test_complete_system_end_to_end`: Integración completa de todos los componentes
+- `test_system_resilience`: Resiliencia del sistema bajo fallas
+- `test_extreme_stress`: Prueba de estrés extremo con múltiples escenarios
+
+**Manejo de Gastos (Expenses):**
+- `test_expense_consistency_during_crash`: Consistencia de gastos durante caídas
+- `test_expense_recovery_basic`: Recuperación básica de gastos
+- `test_high_volume_expenses`: Procesamiento bajo alta carga de transacciones
+
+**Tolerancia a Fallos - Resultados Pendientes:**
+- `test_basic_pending_result_storage`: Almacenamiento básico de resultados pendientes
+- `test_pending_result_removal`: Eliminación correcta de resultados pendientes
+- `test_pending_result_on_connection_failure`: Resultados pendientes ante falla de conexión
+- `test_card_reconnection_with_pending_result`: Reconexión de tarjeta con resultado pendiente
+- `test_multiple_cards_pending_results`: Manejo de múltiples tarjetas con resultados pendientes
+- `test_pending_result_survives_pump_restart`: Persistencia de resultados ante reinicio de pump
+- `test_regional_admin_sequential_failover`: Failover secuencial entre Regional Admins
+- `test_regional_admin_sequential_failover_with_connection_test`: Failover con prueba de conexión
+
+### Ejecutar Todos los Tests
+
+```bash
+cargo test -p tests
+```
+
+### Ejecutar Tests Específicos
+
+**Tests End-to-End:**
+
+```bash
+cargo test -p tests test_complete_system_end_to_end
+cargo test -p tests test_system_resilience
+```
+
+**Tests de Tolerancia a Fallos (Tarjetas):**
+
+```bash
+cargo test -p tests test_pump_pending_result_buffer_on_card_reconnect
+# Todos los tests de resultados pendientes
+cargo test -p tests pending_results_test
+```
+
+**Tests de Failover:**
+
+```bash
+cargo test -p tests test_regional_admin_failover
+```
+
+**Tests del Algoritmo Bully:**
+
+```bash
+cargo test -p tests test_global_bully_algorithm
+# Todos los tests bully
+cargo test -p tests bully
+```
+
+**Tests de Procesamiento de Gastos:**
+
+```bash
+cargo test -p tests test_expense_consistency_during_crash
+# Todos los tests de expenses
+cargo test -p tests expense
+```
+
+**Tests de Comunicación (ejecutar individualmente para evitar conflictos de puertos):**
+
+```bash
+cargo test -p tests test_company_expense_processing
+cargo test -p tests test_card_pump_communication_only
+cargo test -p tests test_regional_admin_pump_connection
+```
+
+**Tests de Performance**
+
+```bash
+cargo test -p tests test_system_load -- --nocapture
+cargo test -p tests test_system_minimal -- --nocapture
+```
+
+### Ejecutar por Categoría
+
+```bash
+# Todos los tests del algoritmo Bully
+cargo test -p tests bully
+
+# Todos los tests de recuperación de gastos
+cargo test -p tests expense
+
+# Todos los tests de integración
+cargo test -p tests integration
+```
+
+### Listar Tests Disponibles
+
+```bash
+cargo test -p tests -- --list
+```
+
+### Ejecutar con Logs Detallados
+
+Para debugging, agregar `RUST_LOG=info` y `--nocapture`:
 
 Ejecutar test minimal:
 
@@ -220,13 +332,11 @@ RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
 RUST_LOG=info cargo test -p tests -- --nocapture
 ```
 
-## Running Specific Tests
+---
 
-### Performance Tests
+## Arquitectura del Sistema
 
-```bash
-RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
-```
+<img src="./docs/diagramas/Diagrama TP2 Concu.jpg">
 
 ### End-to-End System Tests
 
@@ -298,7 +408,7 @@ RUST_LOG=info cargo test -- --nocapture
 
 ## Actores (y Entidades)
 
-<img src="./docs/diagramas/DiagActores.png">
+<img src="./docs/diagramas/DiagActores.jpg" width="600px">
 
 _Figura: Diagrama de actores._
 
@@ -402,17 +512,17 @@ struct RegionalAdmin {
 ### Surtidor (Pump)
 
 **Finalidad:**
-Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo TCP, estableciendo una conexión persistente con la tarjeta. Adicionalmente, implementa el algoritmo Bully para elección de líder usando UDP para una comunicación rápida. El líder recibe y almacena los gastos de todos los surtidores de la estación, pero aquí utilizando QUIC para conseguir una comunicación veloz pero sin perder confiabilidad. Puede simular caídas y recuperación.
+Atiende pedidos de carga de combustible de las tarjetas utilizando el protocolo **TCP**, estableciendo una conexión persistente con la tarjeta. Los surtidores seguidores envían gastos al líder mediante **QUIC** para comunicación rápida, confiable y encriptada entre surtidores. Implementa el algoritmo Bully para elección de líder usando **UDP** para difusión eficiente de mensajes de elección. El líder consolida gastos y los envía al Administrador Regional vía **TCP**. Puede simular caídas y recuperación.
 
 **Flujo de Procesamiento de Pagos:**
 Cuando una tarjeta solicita carga de combustible:
 
 1. La tarjeta se conecta al surtidor disponible (cualquiera, no necesariamente el líder)
 2. El surtidor **mantiene la conexión TCP abierta** esperando el resultado del pago
-3. Si no es líder, envía `ExpenseWithOrigin` al líder (incluye su dirección para respuesta)
-4. El líder envía el expense al Regional Admin
+3. Si no es líder, envía el gasto (`PumpMessage::Expense`) al líder vía **QUIC**
+4. El líder envía el expense al Regional Admin vía TCP
 5. Company procesa el pago y devuelve `PaymentProcessed` vía Regional Admin
-6. El mensaje `PaymentProcessedResponse` llega al líder
+6. El mensaje `PaymentProcessedResponse` llega al líder vía TCP
 7. Si el líder procesó la solicitud original: responde directamente a la tarjeta
 8. Si fue otro pump: el líder reenvía el mensaje al pump que tiene la conexión activa con la tarjeta (usando `card_pump_mapping`)
 9. El pump con la conexión envía `FuelComplete` a la tarjeta con el resultado real (accepted/rejected)
@@ -453,11 +563,10 @@ struct Pump {
 **Mensajes Manejados:**
 
 -   `TcpFuelRequest { request: FuelRequestData, card_address: String }`: Procesa una solicitud de carga de combustible recibida vía TCP
--   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto
--   `ExpenseWithOrigin { expense: Expense, originating_pump: String }`: (Solo líder) Recibe expense desde otro pump, registra qué pump tiene la conexión con la tarjeta
+-   `Expense { company_id: u32, card_id: u32, total: u32, date: String }`: (Solo líder) Recibe y almacena un gasto enviado vía QUIC
 -   `PaymentProcessedResponse { accepted: bool, expense: Expense }`: Recibe confirmación de pago desde Regional Admin. Si tiene la conexión con la tarjeta, envía resultado; si es líder, reenvía al pump correcto
 -   `StoreCardResponseChannel { card_id: u32, sender: oneshot::Sender<bool> }`: Almacena canal para notificar resultado de pago a conexión TCP esperando
--   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully
+-   `Election { sender_port: u32 }`: Participa en la elección de líder usando algoritmo Bully (UDP)
 -   `SetLeader { leader_port: u32 }`: Establece quién es el líder actual
 -   `Coordinator { sender_port: u32 }`: Recibe notificación de nuevo coordinador
 -   `GetLeaderInfo { requester_port: u32 }`: Devuelve el puerto del líder actual
@@ -543,7 +652,7 @@ struct Card {
 }
 ```
 
-<img src="./docs/diagramas/FlujoRegistroGasto.png">
+<img src="./docs/diagramas/FlujoRegistroGasto.jpg">
 
 _Figura: Diagrama de Flujo Registro Gasto._
 
@@ -566,13 +675,13 @@ A continuación se describen los comportamientos implementados y las medidas de 
 
 2. **Surtidor (Pump)**
 
-    - **Comportamiento:** Cuando una tarjeta solicita carga, la solicitud se procesa directamente en el surtidor que recibe la conexión TCP. El surtidor reenvía el gasto al líder vía QUIC. Si el líder no responde, se detecta la falla.
+    - **Comportamiento:** Cuando una tarjeta solicita carga vía TCP, la solicitud se procesa directamente en el surtidor que recibe la conexión. El surtidor reenvía el gasto al líder mediante **QUIC** (comunicación encriptada entre pumps). Si el líder no responde, se detecta la falla.
     - **Acción Implementada:**
-        - Se implementan timeouts en la comunicación con el líder (se usa QUIC)
-        - QUIC proporciona entrega confiable con baja latencia
-        - Al detectar falla del líder, cualquier surtidor puede disparar una elección usando UDP
-        - Los gastos pendientes se mantienen en `buffered_expenses_pump` hasta que haya un nuevo líder
-        - Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente mediante `recover_pending_expenses()`
+        -   Se implementan timeouts en la comunicación con el líder
+        -   QUIC proporciona entrega confiable con encriptación TLS 1.3
+        -   Al detectar falla del líder, cualquier surtidor puede disparar una elección usando UDP
+        -   Los gastos pendientes se mantienen en `buffered_expenses_pump` hasta que haya un nuevo líder
+        -   Una vez elegido el nuevo líder, los gastos pendientes se reenvían automáticamente vía QUIC mediante `recover_pending_expenses()`
 
 3. **Surtidor Líder (Estación de Servicio)**
 
@@ -589,6 +698,12 @@ A continuación se describen los comportamientos implementados y las medidas de 
         - Una vez elegido, el nuevo líder comienza a recibir gastos en `mailbox_expenses_lider`
         - Se evita spam de elecciones mediante debouncing temporal (`last_election`)
 
+<img src="./docs/diagramas/FlujoCaidaEstacion.jpg" width="600px">
+
+_Figura: Diagrama de flujo de tolerancia a fallos cuando el Surtidor Líder se cae y el Admin Regional no puede mandarle la confirmación de pago._
+
+---
+
 4. **Administrador Regional (RegionalAdmin)**
 
     - **Comportamiento:** El sistema implementa múltiples administradores regionales distribuidos. Si un regional admin deja de estar disponible, las estaciones automáticamente failover al siguiente regional admin disponible en su lista.
@@ -596,6 +711,18 @@ A continuación se describen los comportamientos implementados y las medidas de 
         - Cada estación mantiene lista de regional admins
         - Ante fallo, cambio automático al siguiente regional admin disponible
         - Reenvío automático de gastos buffereados una vez conectado al nuevo regional
+
+<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoGasPumpLeader.jpg" width="600px">
+
+_Figura: Diagrama de flujo de tolerancia a fallos cuando el Administrador Regional se cae (perspectiva del Surtidor Líder)._
+
+---
+
+<img src="./docs/diagramas/FlujoCaidaAdminRegional-LadoServer.jpg" width="600px">
+
+_Figura: Diagrama de flujo de tolerancia a fallos cuando el Administrador Regional se cae (perspectiva del Servidor)._
+
+---
 
 5. **Empresa Handler (CompanyHandler)**
 
@@ -618,23 +745,70 @@ El sistema utiliza el patrón de actores de Actix para comunicación entre compo
 
 ### Protocolos de Red Implementados
 
+El sistema utiliza diferentes protocolos según las necesidades de cada tipo de comunicación:
+
 **TCP (Transmission Control Protocol):**
 
--   Utilizado para comunicaciones críticas que requieren confiabilidad
--   Conexiones entre: Card ↔ Pump, CompanyAdminActor ↔ CompanyHandler, RegionalAdmin ↔ Pump (líder), RegionalAdmin ↔ CompanyHandler
--   Implementado en `TCPProtocol` (`common/src/tcp_protocol.rs`)
--   También usado para replicación de estado entre CompanyHandler primario y backup
+-   **Card ↔ Pump (Surtidor):**
+    -   Tarjetas se conectan a surtidores vía TCP para enviar solicitudes de carga (`FuelRequest`)
+    -   Surtidores responden con confirmación de carga (`FuelComplete`)
+    -   Conexión persistente que se mantiene abierta hasta recibir respuesta de pago
+    -   Implementado con `TCPProtocol::send_with_writer` y handshake de reconexión
+-   **Pump Leader ↔ Regional Admin:**
+    -   Surtidores líderes se conectan a Administradores Regionales para enviar gastos consolidados
+    -   Handshake inicial: `"PUMP <address> <service_station_id>\n"`
+    -   Mensajes: `PumpExpense` (pump → regional), `PaymentProcessed` (regional → pump)
+    -   Conexión manejada por `PumpRegionalAdminConnection` actor
+    -   TCP keep-alive configurado (60s idle, 10s interval) para prevenir timeouts
+-   **Regional Admin ↔ Company:**
+    -   Administradores Regionales se conectan al servidor central de la empresa
+    -   Handshake: `"REGIONAL <id>\n"`
+    -   Bidireccional: envío de expenses y recepción de confirmaciones
+-   **Company Admin ↔ Company:**
+    -   Administradores de empresa se conectan para consultas y gestión
+    -   Handshake: `"COMPANY <id>\n"`
+    -   Consultas de saldo, límites, gastos, y operaciones administrativas
+
+**UDP (User Datagram Protocol):**
+
+-   **Elección de Líder (Algoritmo Bully):**
+    -   Comunicación entre surtidores para mensajes de elección: `Election`, `OK`, `Coordinator`
+    -   Implementado en `LeaderElection` (`common/src/leader_election.rs`)
+    -   Socket vinculado a dirección de control: `127.0.0.1:<port>` donde port es el ID del surtidor
+    -   Sin estado de conexión - cada mensaje es independiente
+    -   Timeout de 1 segundo para respuestas de elección
+-   **Ventajas para elección:**
+    -   Mínima latencia para mensajes de control
+    -   Broadcast eficiente a múltiples peers simultáneamente
+    -   Implementación simple del algoritmo Bully
 
 **QUIC (Quick UDP Internet Connections):**
 
--   Utilizado para mensajes de elección de líder (algoritmo Bully)
--   Comunicación entre surtidores para coordinación: mensajes `Election`, `OK`, `Coordinator`
--   Implementado en `LeaderElection` (`common/src/leader_election.rs`)
--   Direcciones de control: `127.0.0.1:<port>` donde port es el ID del surtidor
--   **Ventajas sobre UDP:**
-    -   Conexiones multiplexadas sin bloqueo mutuo (head-of-line blocking)
-    -   Handshake más rápido
-    -   Mejor manejo de pérdida de paquetes y retransmisión
+-   **Follower Pump → Leader Pump:**
+    -   Surtidores seguidores envían gastos al líder usando QUIC (`PumpMessage::Expense`)
+    -   Puerto QUIC: puerto base del surtidor + 100 (ej: pump en 10030 escucha QUIC en 10130)
+    -   Streams unidireccionales para envío de gastos
+    -   Encriptación TLS 1.3 automática
+    -   Implementado con `Pump::send_quic_message_to_pump()`
+-   **Mensajes pump-to-pump vía QUIC:**
+    -   `PumpMessage::Expense`: Envío de gasto al líder
+    -   `PumpMessage::Election`: Mensajes de elección (experimental)
+    -   `PumpMessage::Coordinator`: Anuncios de coordinador (experimental)
+    -   `PumpMessage::LeaderFailure`: Notificaciones de fallo de líder
+-   **Ventajas:**
+    -   Multiplexación de streams sin head-of-line blocking
+    -   Encriptación integrada (seguridad entre surtidores)
+    -   Menor latencia vs TCP para mensajes pequeños
+    -   Recuperación rápida de pérdida de paquetes
+
+**Actix Messages (In-Memory):**
+
+-   **Mensajes internos del pump:**
+    -   `UpdatePumps`: Actualiza lista de surtidores disponibles
+    -   `SetLeader`: Notifica nuevo líder elegido
+    -   `ExpenseConfirmed`: Confirma procesamiento de gasto
+    -   `Coordinator`: Anuncia nuevo coordinador tras elección
+    -   Usados para comunicación dentro del mismo proceso actor
 
 ### Formato de Mensajes TCP
 
@@ -656,33 +830,31 @@ Cada mensaje TCP sigue este formato:
 -   `EstablishCarBalance` (13): Establecer saldo de tarjeta
 -   `CheckExpenses` (14): Consultar gastos de la empresa
 
-### Formato de Mensajes QUIC (Elección de Líder)
+### Formato de Mensajes UDP (Elección de Líder)
 
-Los mensajes de elección se envían a través de streams QUIC bidireccionales:
+Los mensajes de elección se envían a través de UDP:
 
 **Estructura del mensaje:**
 
-1. **1 byte**: Tipo de mensaje (Election = 0x45, OK = 0x4F, Coordinator = 0x43)
-2. **8 bytes**: ID del emisor (u64 en little-endian)
-3. **8 bytes**: Timestamp del mensaje (u64 en little-endian)
-4. **Payload opcional**: Datos adicionales según tipo de mensaje
+1. **1 byte**: Tipo de mensaje (Election = 'E', OK = 'O', Coordinator = 'C')
+2. **8 bytes**: ID del emisor (usize serializado)
 
-**Características del protocolo QUIC en elección:**
+**Características del protocolo UDP en elección:**
 
--   **Stream por tipo:** Cada tipo de mensaje usa un stream dedicado para evitar bloqueos
--   **Confirmación automática:** QUIC proporciona ACKs a nivel de protocolo
--   **Timeout optimizado:** 500ms configurado en `LeaderElection::TIMEOUT` (reducido de 1s gracias a menor latencia)
--   **Retransmisión selectiva:** Solo se retransmiten paquetes perdidos, no todo el stream
--   **Encriptación TLS 1.3:** Todos los mensajes encriptados por defecto
--   **0-RTT en reconexiones:** Envío instantáneo de mensajes en elecciones subsecuentes
+-   **Simplicidad:** Mensajes pequeños y rápidos sin overhead de conexión
+-   **Broadcast eficiente:** Permite notificar a múltiples peers simultáneamente
+-   **Timeout optimizado:** 1 segundo configurado en `LeaderElection::TIMEOUT`
+-   **Sin garantías:** El algoritmo Bully maneja pérdida de mensajes mediante timeouts y reintentos
+-   **Estado en memoria:** Cada pump mantiene estado de elección local
 
 ### Serialización
 
 -   **TCP**: JSON mediante `serde_json` para mensajes de datos (requests, responses, expenses)
--   **QUIC**: Formato binario personalizado para máxima eficiencia en mensajes de elección
-    -   Header de 1 byte + IDs de 8 bytes + timestamp de 8 bytes
-    -   Encriptación TLS 1.3 transparente a nivel de protocolo
--   Las estructuras de datos implementan `Serialize` y `Deserialize` de Serde
+-   **UDP**: Formato binario simple para mensajes de elección
+    -   Header de 1 byte (tipo) + ID de 8 bytes
+    -   Mínimo overhead para máxima velocidad
+-   **Actix**: Mensajes nativos de Rust sin serialización (comunicación in-memory)
+-   Las estructuras de datos implementan `Serialize` y `Deserialize` de Serde cuando es necesario
 
 ### Ciclo de Vida de Conexiones
 
@@ -690,18 +862,18 @@ Los mensajes de elección se envían a través de streams QUIC bidireccionales:
 
 -   Conexiones persistentes mantenidas durante toda la sesión
 -   Cada conexión manejada por un actor dedicado (`RegionalAdminConnectionActor` para regional admin)
--   Handshake inicial: `"COMPANY <id>\n"` o `"REGIONAL <id>\n"`
+-   Handshake inicial: `"COMPANY <id>\n"` o `"REGIONAL <id>\n"` o `"PUMP <address> <station_id>\n"`
 -   Lectura/escritura asíncrona mediante `OwnedReadHalf` y `OwnedWriteHalf`
 -   Tareas de lectura en background usando `tokio::spawn`
 -   Cancelación limpia mediante `CancellationToken` en `Card`
+-   TCP Keep-alive configurado (60s idle, 10s interval) para prevenir timeouts bajo carga
 
-**QUIC:**
+**UDP:**
 
--   Conexión establecida con handshake rápido
--   Endpoint único por surtidor para recibir mensajes de elección
--   Binding a dirección de control basada en ID del surtidor
--   Multiplexación de streams para diferentes tipos de mensajes de elección
--   Cierre graceful de conexión con notificación a peers
+-   Socket vinculado a dirección de control basada en ID del surtidor
+-   Sin estado de conexión - cada mensaje es independiente
+-   Binding persistente para recibir mensajes de elección
+-   Envío directo a direcciones de peers conocidas
 
 ### Descubrimiento y Conexión
 
@@ -725,12 +897,12 @@ Esta tabla muestra los flujos de mensajes entre actores siguiendo la convención
 | :----------------------- | :----------------------- | :------------------------------------------------------------------ | :--------------------- | :------------------------------------------------------------ |
 | **Card**                 | **Pump**                 | `TcpFuelRequest { request: FuelRequestData, card_address: String }` | TCP                    | Solicita carga de combustible con litros especificados        |
 | **Pump**                 | **Card**                 | `FuelComplete { success: bool }`                                    | TCP                    | Confirma si la carga fue exitosa o falló                      |
-| **Pump**                 | **Pump (líder)**         | `Expense { company_id, card_id, total, date }`                      | QUIC                   | Surtidor envía gasto al líder para registro                   |
+| **Pump**                 | **Pump (líder)**         | `PumpMessage::Expense(expense)`                                     | QUIC                   | Surtidor envía gasto al líder para registro                   |
 | **Pump**                 | **Pump**                 | `Election { sender_port: u32 }`                                     | UDP                    | Inicia proceso de elección de líder (Bully)                   |
 | **Pump**                 | **Pump**                 | `SetLeader { leader_port: u32 }`                                    | Actix                  | Notifica el nuevo líder elegido                               |
 | **Pump**                 | **Pump**                 | `Coordinator { sender_port: u32 }`                                  | Actix                  | Anuncia que el emisor es el nuevo coordinador                 |
 | **Pump**                 | **Pump**                 | `UpdatePumps { addr_pumps: HashMap<...> }`                          | Actix                  | Actualiza la lista de surtidores disponibles                  |
-| **Pump**                 | **Pump**                 | `ExpenseConfirmed { pump_id, state }`                               | QUIC                   | Confirma que un gasto fue procesado por el líder              |
+| **Pump**                 | **Pump**                 | `ExpenseConfirmed { pump_id, state }`                               | Actix                  | Confirma que un gasto fue procesado por el líder              |
 | **Pump (líder)**         | **RegionalAdmin**        | `PumpExpense { pump_address, expense, connection_actor }`           | TCP                    | Reporta gasto al administrador regional                       |
 | **RegionalAdmin**        | **CompanyHandler**       | `PaymentProcessedAck { pump_address, expense }`                     | TCP (via SendToClient) | Confirma que el pago fue procesado                            |
 | **RegionalAdmin**        | **Pump**                 | `CompanyPaymentProcessed { pump_address, expense }`                 | TCP (via SendToClient) | Reenvía confirmación de pago al surtidor                      |
@@ -774,7 +946,16 @@ A continuación se detallan mejoras potenciales que podrían implementarse para 
 
 -   **Problema actual:** Los gastos se envían individualmente desde la Estación de Servicio al Administrador Regional, generando múltiples operaciones de I/O y overhead de red.
 -   **Mejora propuesta:** Agrupar pagos en bloques (chunks) antes de enviarlos, reduciendo el número de mensajes y optimizando el ancho de banda.
--   **Beneficios:** Menor saturación de red, reducción de overhead de conexión/handshake, mejor throughput.
+
+### **Sistema Distribuido de Servidores Company**
+
+-   **Problema actual:** El servidor central (`CompanyHandler`) representa un punto único de falla (SPOF - Single Point of Failure). Aunque se implementa persistencia en disco y reconexión automática, si el servidor central cae completamente, todo el sistema se detiene hasta que se recupere.
+-   **Mejora propuesta:** Implementar un sistema de servidores distribuidos con un back up por empresa.
+
+### **Notificaciones a Company Admin en Patrón Productor-Consumidor**
+
+-   **Problema actual:** El `CompanyAdminActor` recibe notificaciones del `CompanyHandler` a través de un canal simple de mensajes TCP. Cuando hay alta carga de transacciones, las notificaciones pueden saturar el canal o perderse si el admin está temporalmente desconectado.
+-   **Mejora propuesta:** Implementar un sistema de notificaciones asíncronas usando patrón productor-consumidor.
 
 ---
 
