@@ -2127,7 +2127,7 @@ impl Handler<RandomCrashTrigger> for Pump {
         for pump_addr in self.addr_pumps.values() {
             let confirmation = ExpenseConfirmed {
                 pump_id: self.get_my_id(),
-                state: self.mailbox_expenses_lider.len() % 2 == 0,
+                state: true,
             };
             pump_addr.do_send(confirmation);
         }

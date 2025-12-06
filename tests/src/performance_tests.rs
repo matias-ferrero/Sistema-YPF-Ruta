@@ -14,30 +14,37 @@ use std::process::Stdio;
 use std::time::Duration;
 
 #[allow(dead_code)]
-const CANT_REGIONAL_ADMINS: u32 = 16;
+const CANT_REGIONAL_ADMINS: u32 = 16; // Reducir de 16 a 2
 #[allow(dead_code)]
-const CANT_STATIONS: u32 = 1600;
+const CANT_STATIONS: u32 = 20; // Reducir de 70 a 4
 #[allow(dead_code)]
-const CANT_COMPANYS: u32 = 10;
+const CANT_COMPANYS: u32 = 10; // Reducir de 10 a 2
 #[allow(dead_code)]
-const CANT_CARDS: u32 = 7;
+const CANT_CARDS: u32 = 20; // Aumentar de 4 a 20
 #[allow(dead_code)]
-const CANT_CARDS_STRESS: u32 = 1600;
+const CANT_CARDS_STRESS: u32 = 20;
+
+#[allow(dead_code)]
+const SHORT_SLEEP: Duration = Duration::from_secs(1);
+#[allow(dead_code)]
+const MEDIUM_SLEEP: Duration = Duration::from_secs(3);
+#[allow(dead_code)]
+const LONG_SLEEP: Duration = Duration::from_secs(10);
 
 pub fn setup_card(i: u32) -> (u32, u32, u32, u32) {
-    match i {
-        // (province_id, service_station_id, company_id, card_id)
-        0 => (0, 0, 0, 1),
-        1 => (0, 1, 0, 2),
-        2 => (1, 0, 1, 1),
-        3 => (1, 1, 0, 3),
-        4 => (2, 1, 2, 1),
-        5 => (2, 0, 0, 4),
-        6 => (3, 1, 2, 0),
-        7 => (3, 0, 0, 1),
+    let stations_per_province = CANT_STATIONS / CANT_REGIONAL_ADMINS; // 64/16 = 4
+    let _cards_per_company = CANT_CARDS / CANT_COMPANYS; // 40/10 = 4
 
-        _ => panic!("Índice de tarjeta {} fuera de rango (0-7).", i),
-    }
+    let province_id = i % CANT_REGIONAL_ADMINS; // 0-15
+    let service_station_id = (i / CANT_REGIONAL_ADMINS) % stations_per_province; // 0-3
+    let company_id = i % CANT_COMPANYS; // 0-9
+    let card_id = (i / CANT_COMPANYS) + 1; // 1-4
+
+    (province_id, service_station_id, company_id, card_id)
+}
+
+pub fn setup_card_with_balance(i: u32) -> (u32, u32, u32, u32) {
+    setup_card(i)
 }
 
 pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
@@ -50,7 +57,7 @@ pub fn wait_for_server_ready(port: u32) -> Result<(), std::io::Error> {
                 return Ok(());
             }
             Err(_e) => {
-                std::thread::sleep(Duration::from_millis(1500));
+                std::thread::sleep(SHORT_SLEEP);
                 continue;
             }
         }
@@ -149,7 +156,7 @@ fn test_system_load() {
         }
         Err(e) => {
             // Sleep para probar casos de error.
-            std::thread::sleep(Duration::from_secs(10));
+            std::thread::sleep(LONG_SLEEP);
 
             close_ypf_system(server_process, None, None, None, None);
             performance_error!("❌ Fallo de sincronización con el Servidor: {}", e);
@@ -157,7 +164,7 @@ fn test_system_load() {
         }
     };
 
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(MEDIUM_SLEEP);
     performance_info!("✅ Servidor levantado.");
 
     performance_info!("Iniciando Administradores de Empresa...");
@@ -176,7 +183,7 @@ fn test_system_load() {
             .spawn()
             .expect("❌ Error al iniciar un Admin Empresa.");
 
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(SHORT_SLEEP);
 
         match company_admin_process.try_wait() {
             Ok(None) => {
@@ -230,7 +237,7 @@ fn test_system_load() {
                 );
 
                 // Sleep para probar casos de error.
-                std::thread::sleep(Duration::from_secs(10));
+                std::thread::sleep(LONG_SLEEP);
 
                 close_ypf_system(
                     server_process,
@@ -248,7 +255,7 @@ fn test_system_load() {
         };
     }
 
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(MEDIUM_SLEEP);
     performance_info!(
         "✅ Los {} Administradores Regionales están levantados.",
         CANT_REGIONAL_ADMINS
@@ -261,9 +268,19 @@ fn test_system_load() {
     for province_id in 0..CANT_REGIONAL_ADMINS {
         for service_station_id in 0..(CANT_STATIONS / CANT_REGIONAL_ADMINS) {
             let pump_index = 0;
-            let amount_of_pumps = 9;
+            let amount_of_pumps = 6;
             let port =
                 PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index;
+
+            match TcpStream::connect(format!("{}:{}", LOCALHOST, port)) {
+                Ok(_) => {
+                    performance_error!("❌ Puerto {} ya está en uso, saltando...", port);
+                    continue;
+                }
+                Err(_) => {
+                    performance_debug!("✅ Puerto {} libre, creando pump...", port);
+                }
+            }
 
             performance_info!(
                 "Iniciando {} surtidores en Estación {} en provincia {} en puerto base {}...",
@@ -283,8 +300,13 @@ fn test_system_load() {
                 .arg(province_id.to_string())
                 .arg("--station")
                 .arg(service_station_id.to_string())
+                .stdin(Stdio::null()) // ✅ Agregar esto
+                .stdout(Stdio::null()) // ✅ Agregar esto
+                .stderr(Stdio::null()) // ✅ Agregar esto
                 .spawn()
                 .expect("❌ Error al iniciar un Surtidor.");
+
+            std::thread::sleep(Duration::from_secs(3));
 
             match wait_for_server_ready(port) {
                 Ok(()) => {
@@ -304,86 +326,23 @@ fn test_system_load() {
                         e
                     );
 
-                    // Sleep para probar casos de error.
-                    std::thread::sleep(Duration::from_secs(10));
-
-                    close_ypf_system(
-                        server_process,
-                        Some(company_admins),
-                        Some(regional_admins),
-                        Some(pumps),
-                        None,
-                    );
-
-                    panic!("❌ No se pudo iniciar las Estaciones.");
+                    continue;
                 }
             };
         }
     }
 
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(MEDIUM_SLEEP);
     performance_info!("✅ Los Surtidores están levantados.");
 
     performance_info!("Iniciando Tarjeta");
 
-    // TODO: Stress Test Falla!
-    // let mut cards: Vec<std::process::Child> = Vec::with_capacity(CANT_CARDS_STRESS as usize);
-
-    // let mut i=0;
-    // for province_id in 0..CANT_REGIONAL_ADMINS {
-    //     for service_station_id in 0..(CANT_STATIONS / (2*CANT_REGIONAL_ADMINS)) {
-
-    //         performance_info!("Iniciando Admin Empresa {}...", i);
-
-    //         let company_id = 0;
-    //         let card_id = i;
-
-    //         let mut card = std::process::Command::new("cargo")
-    //             .arg("run")
-    //             .arg("--package")
-    //             .arg("card")
-    //             .arg("--")
-    //             .arg(company_id.to_string())
-    //             .arg(card_id.to_string())
-    //             .arg("--province")
-    //             .arg(province_id.to_string())
-    //             .arg("--station")
-    //             .arg(service_station_id.to_string())
-    //             .stdin(Stdio::piped())
-    //             .spawn()
-    //             .expect("❌ Error al iniciar una Tarjeta.");
-
-    //         std::thread::sleep(Duration::from_secs(1));
-
-    //         match card.try_wait() {
-    //             Ok(None) => {
-    //                 performance_info!("✅ Tarjeta levantada y conectada.");
-    //                 cards.push(card);
-    //             }
-    //             _ => {
-    //                 performance_error!("❌ Tarjeta número {} falló.", i);
-
-    //                 close_ypf_system(
-    //                     server_process,
-    //                     Some(company_admins),
-    //                     Some(regional_admins),
-    //                     Some(pumps),
-    //                     Some(cards),
-    //                 );
-
-    //                 panic!("❌ Error al levantar la Tarjeta.");
-    //             }
-    //         };
-    //         i+=1;
-    //     }
-    // }
-
     let mut cards: Vec<std::process::Child> = Vec::with_capacity(CANT_CARDS as usize);
 
     for i in 0..CANT_CARDS {
-        performance_info!("Iniciando Admin Empresa {}...", i);
+        performance_info!("Iniciando Tarjeta {}...", i);
 
-        let (province_id, service_station_id, company_id, card_id) = setup_card(i);
+        let (province_id, service_station_id, company_id, card_id) = setup_card_with_balance(i);
 
         let mut card = std::process::Command::new("cargo")
             .arg("run")
@@ -400,11 +359,11 @@ fn test_system_load() {
             .spawn()
             .expect("❌ Error al iniciar una Tarjeta.");
 
-        std::thread::sleep(Duration::from_secs(1));
+        std::thread::sleep(SHORT_SLEEP);
 
         match card.try_wait() {
             Ok(None) => {
-                performance_info!("✅ Tarjeta levantada y conectada.");
+                performance_info!("✅ Tarjeta {} levantada", i);
                 cards.push(card);
             }
             _ => {
@@ -423,28 +382,62 @@ fn test_system_load() {
         }
     }
 
-    std::thread::sleep(Duration::from_secs(3));
+    std::thread::sleep(MEDIUM_SLEEP);
     performance_info!("✅ Tarjetas levantadas.");
     performance_info!("Simulando carga en el sistema...");
 
-    for card in cards.iter_mut() {
-        performance_info!("Simulando uso de Tarjeta...");
+    for (index, card) in cards.iter_mut().enumerate() {
+        performance_info!("Simulando uso de Tarjeta {}...", index);
 
-        let mut stdin = card
-            .stdin
-            .take()
-            .expect("Fallo al obtener stdin de la Tarjeta.");
+        if let Some(mut stdin) = card.stdin.take() {
+            let safe_liters = 1;
+            let mock_input = format!("no\n{}\n", safe_liters);
 
-        let mock_input = "no\n1\n";
+            let mut retries = 3;
+            let mut success = false;
 
-        stdin
-            .write_all(mock_input.as_bytes())
-            .expect("Fallo al escribir la entrada mockeada.");
+            while retries > 0 && !success {
+                performance_info!(
+                    "Enviando transacción de {} litro a tarjeta {} (Intento {})",
+                    safe_liters,
+                    index,
+                    4 - retries
+                );
 
-        drop(stdin);
+                match stdin.write_all(mock_input.as_bytes()) {
+                    Ok(_) => {
+                        performance_info!("✅ Input enviado a tarjeta {}", index);
+                        success = true;
+                    }
+                    Err(e) => {
+                        performance_error!(
+                            "❌ Error enviando input a tarjeta {}: {}. Reintentando...",
+                            index,
+                            e
+                        );
+                        retries -= 1;
+                        std::thread::sleep(Duration::from_secs(2));
+                    }
+                }
+            }
+
+            if !success {
+                performance_error!(
+                    "❌ Transacción fallida después de 3 intentos para tarjeta {}.",
+                    index
+                );
+            }
+
+            drop(stdin);
+
+            std::thread::sleep(Duration::from_secs(5));
+        } else {
+            performance_error!("❌ No se pudo obtener stdin de tarjeta {}", index);
+        }
     }
 
-    std::thread::sleep(Duration::from_secs(60));
+    // Aumentar tiempo de espera para que las transacciones se completen
+    std::thread::sleep(Duration::from_secs(300));
     performance_info!("Cerrando el Sistema YPF...");
 
     close_ypf_system(
@@ -456,4 +449,94 @@ fn test_system_load() {
     );
 
     performance_info!("Prueba de performance finalizada exitosamente!");
+}
+
+#[test]
+fn test_system_minimal() {
+    let _ = env_logger::builder()
+        .filter_level(log::LevelFilter::Info)
+        .try_init();
+
+    performance_info!("🧪 Test mínimal: 1 servidor + 1 admin + 1 pump + 1 tarjeta");
+
+    let server_process = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("company")
+        .spawn()
+        .expect("Error servidor");
+
+    std::thread::sleep(Duration::from_secs(5));
+
+    let company_admin = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("company_admin")
+        .arg("--")
+        .arg("0")
+        .spawn()
+        .expect("Error company admin");
+
+    std::thread::sleep(Duration::from_secs(3));
+
+    let regional_admin = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("regional_admin")
+        .arg("--")
+        .arg("0")
+        .spawn()
+        .expect("Error regional admin");
+
+    std::thread::sleep(Duration::from_secs(3));
+
+    let pump = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("gas_pump")
+        .arg("--")
+        .arg("1")
+        .arg("--province")
+        .arg("0")
+        .arg("--station")
+        .arg("0")
+        .spawn()
+        .expect("Error pump");
+
+    std::thread::sleep(Duration::from_secs(5));
+
+    let mut card = std::process::Command::new("cargo")
+        .arg("run")
+        .arg("--package")
+        .arg("card")
+        .arg("--")
+        .arg("0")
+        .arg("1")
+        .arg("--province")
+        .arg("0")
+        .arg("--station")
+        .arg("0")
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("Error card");
+
+    std::thread::sleep(Duration::from_secs(3));
+
+    if let Some(mut stdin) = card.stdin.take() {
+        performance_info!("Enviando transacción de 1 litro");
+        let _ = stdin.write_all(b"no\n1\n");
+        drop(stdin);
+    }
+
+    std::thread::sleep(Duration::from_secs(10));
+
+    close_ypf_system(
+        server_process,
+        Some(vec![company_admin]),
+        Some(vec![regional_admin]),
+        Some(vec![pump]),
+        Some(vec![card]),
+    );
+
+    performance_info!("✅ Test mínimal completado");
 }

@@ -44,6 +44,7 @@ A continuación se explica cómo iniciar cada uno y los parámetros principales:
 ### 1. **Servidor con Empresa Handlers (CompanyHandlers)**
 
 Inicia el handler principal de una empresa:
+
 ```bash
 cargo run --package company
 ```
@@ -289,6 +290,13 @@ cargo test -p tests test_card_pump_communication_only
 cargo test -p tests test_regional_admin_pump_connection
 ```
 
+**Tests de Performance**
+
+```bash
+cargo test -p tests test_system_load -- --nocapture
+cargo test -p tests test_system_minimal -- --nocapture
+```
+
 ### Ejecutar por Categoría
 
 ```bash
@@ -312,6 +320,14 @@ cargo test -p tests -- --list
 
 Para debugging, agregar `RUST_LOG=info` y `--nocapture`:
 
+Ejecutar test minimal:
+
+```
+RUST_LOG=info cargo test -p tests test_system_minimal -- --nocapture
+
+RUST_LOG=info cargo test -p tests test_system_load -- --nocapture
+```
+
 ```bash
 RUST_LOG=info cargo test -p tests -- --nocapture
 ```
@@ -322,7 +338,71 @@ RUST_LOG=info cargo test -p tests -- --nocapture
 
 <img src="./docs/diagramas/Diagrama TP2 Concu.jpg">
 
-_Figura: Diagrama general del sistema YPF Ruta mostrando la interacción entre todos los componentes: Tarjetas, Surtidores, Administradores Regionales, Empresa Handlers y Administrador de Empresa._
+### End-to-End System Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_complete_system_end_to_end -- --nocapture
+RUST_LOG=info cargo test -p tests test_system_resilience -- --nocapture
+```
+
+## Runnning test for tolenrencia a fallo cuando tarjeta se cae
+
+```bash
+RUST_LOG=info cargo test -p tests test_pump_pending_result_buffer_on_card_reconnect
+
+# Run all pending results tests
+RUST_LOG=info cargo test -p tests pending_results_test -- --nocapture
+
+# Run just the failover tests
+RUST_LOG=info cargo test -p tests test_regional_admin_failover -- --nocapture
+```
+
+### Bully Algorithm Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_global_bully_algorithm -- --nocapture
+RUST_LOG=info cargo test -p tests bully -- --nocapture
+```
+
+### Expense Processing Tests
+
+```bash
+RUST_LOG=info cargo test -p tests test_expense_consistency_during_leader_changes -- --nocapture
+RUST_LOG=info cargo test -p tests expense -- --nocapture
+```
+
+### Communication Tests (Run individually to avoid port conflicts)
+
+```bash
+cargo test -p tests test_company_expense_processing -- --nocapture
+cargo test -p tests test_card_pump_communication_only -- --nocapture
+cargo test -p tests test_regional_admin_pump_connection -- --nocapture
+```
+
+### Integration Tests by Category
+
+```bash
+# All bully algorithm tests
+RUST_LOG=info cargo test -p tests bully -- --nocapture
+
+# All expense recovery tests
+RUST_LOG=info cargo test -p tests expense -- --nocapture
+
+# All integration tests
+RUST_LOG=info cargo test -p tests integration -- --nocapture
+```
+
+### Listing Available Tests
+
+```bash
+cargo test -- --list
+```
+
+### Running with Logs
+
+```bash
+RUST_LOG=info cargo test -- --nocapture
+```
 
 ---
 

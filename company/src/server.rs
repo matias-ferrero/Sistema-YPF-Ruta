@@ -52,8 +52,9 @@ impl Server {
                         }
 
                         let parts: Vec<&str> = first_line.split_whitespace().collect();
+                        //TODO
                         if parts.len() < 2 {
-                            company_error!("Invalid Connection, missing ID");
+                            //company_error!("Invalid Connection, missing ID");
                             return;
                         }
                         let connect_type = parts[0];

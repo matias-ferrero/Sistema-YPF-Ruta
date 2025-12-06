@@ -170,17 +170,6 @@ impl CompanyHandler {
             }
         }
 
-        for (key, confirmation) in to_log_exceeded {
-            company_error!(
-                "[CompanyHandler {}] Pending confirmation exceeded max retries ({}): key={}, pump={}, expense_total={}",
-                self.company_id,
-                MAX_RETRIES,
-                key,
-                confirmation.pump_address,
-                confirmation.expense.total
-            );
-        }
-
         let retry_count = to_retry.len();
 
         for (key, confirmation) in to_retry {
