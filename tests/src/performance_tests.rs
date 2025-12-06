@@ -13,7 +13,6 @@ use std::process::Child;
 use std::process::Stdio;
 use std::time::Duration;
 
-// Cambiar las constantes para test más pequeño
 #[allow(dead_code)]
 const CANT_REGIONAL_ADMINS: u32 = 16; // Reducir de 16 a 2
 #[allow(dead_code)]
@@ -24,19 +23,8 @@ const CANT_COMPANYS: u32 = 10; // Reducir de 10 a 2
 const CANT_CARDS: u32 = 20; // Aumentar de 4 a 20
 #[allow(dead_code)]
 const CANT_CARDS_STRESS: u32 = 20;
-/*
-#[allow(dead_code)]
-const CANT_REGIONAL_ADMINS: u32 = 16;
-#[allow(dead_code)]
-const CANT_STATIONS: u32 = 70;
-#[allow(dead_code)]
-const CANT_COMPANYS: u32 = 10;
-#[allow(dead_code)]
-const CANT_CARDS: u32 = 70;
-#[allow(dead_code)]
-const CANT_CARDS_STRESS: u32 = 70;*/
 
-// Replace hardcoded sleep durations with constants
+#[allow(dead_code)]
 const SHORT_SLEEP: Duration = Duration::from_secs(1);
 #[allow(dead_code)]
 const MEDIUM_SLEEP: Duration = Duration::from_secs(3);
@@ -44,7 +32,6 @@ const MEDIUM_SLEEP: Duration = Duration::from_secs(3);
 const LONG_SLEEP: Duration = Duration::from_secs(10);
 
 pub fn setup_card(i: u32) -> (u32, u32, u32, u32) {
-    // Distribución inteligente para 40 tarjetas
     let stations_per_province = CANT_STATIONS / CANT_REGIONAL_ADMINS; // 64/16 = 4
     let _cards_per_company = CANT_CARDS / CANT_COMPANYS; // 40/10 = 4
 
@@ -56,7 +43,6 @@ pub fn setup_card(i: u32) -> (u32, u32, u32, u32) {
     (province_id, service_station_id, company_id, card_id)
 }
 
-// Simplify the helper function - remove balance parameter since it's not supported
 pub fn setup_card_with_balance(i: u32) -> (u32, u32, u32, u32) {
     setup_card(i)
 }
@@ -279,15 +265,13 @@ fn test_system_load() {
 
     let mut pumps: Vec<std::process::Child> = Vec::with_capacity(CANT_STATIONS as usize);
 
-    // Antes de crear cada pump, verificar que el puerto esté libre
     for province_id in 0..CANT_REGIONAL_ADMINS {
         for service_station_id in 0..(CANT_STATIONS / CANT_REGIONAL_ADMINS) {
             let pump_index = 0;
-            let amount_of_pumps = 6; // Reducir de 9 a 6
+            let amount_of_pumps = 6;
             let port =
                 PUMP_BASE_PORT + (province_id * 1000) + (service_station_id * 10) + pump_index;
 
-            // Verificar que el puerto no esté en uso
             match TcpStream::connect(format!("{}:{}", LOCALHOST, port)) {
                 Ok(_) => {
                     performance_error!("❌ Puerto {} ya está en uso, saltando...", port);
@@ -322,7 +306,6 @@ fn test_system_load() {
                 .spawn()
                 .expect("❌ Error al iniciar un Surtidor.");
 
-            // Espera más larga para que el pump se inicialice completamente
             std::thread::sleep(Duration::from_secs(3));
 
             match wait_for_server_ready(port) {
@@ -343,8 +326,7 @@ fn test_system_load() {
                         e
                     );
 
-                    // let _ = pump_process.kill(); // Matar el proceso fallido
-                    continue; // Continuar con la siguiente estación en lugar de hacer panic
+                    continue;
                 }
             };
         }
@@ -408,10 +390,10 @@ fn test_system_load() {
         performance_info!("Simulando uso de Tarjeta {}...", index);
 
         if let Some(mut stdin) = card.stdin.take() {
-            let safe_liters = 1; // Very conservative amount
+            let safe_liters = 1;
             let mock_input = format!("no\n{}\n", safe_liters);
 
-            let mut retries = 3; // Allow up to 3 retries for failed transactions
+            let mut retries = 3;
             let mut success = false;
 
             while retries > 0 && !success {
@@ -434,7 +416,7 @@ fn test_system_load() {
                             e
                         );
                         retries -= 1;
-                        std::thread::sleep(Duration::from_secs(2)); // Wait before retrying
+                        std::thread::sleep(Duration::from_secs(2));
                     }
                 }
             }
@@ -448,7 +430,6 @@ fn test_system_load() {
 
             drop(stdin);
 
-            // Longer wait between transactions to ensure processing
             std::thread::sleep(Duration::from_secs(5));
         } else {
             performance_error!("❌ No se pudo obtener stdin de tarjeta {}", index);
@@ -456,7 +437,7 @@ fn test_system_load() {
     }
 
     // Aumentar tiempo de espera para que las transacciones se completen
-    std::thread::sleep(Duration::from_secs(300)); // Aumentar de 120 a 300 segundos
+    std::thread::sleep(Duration::from_secs(300));
     performance_info!("Cerrando el Sistema YPF...");
 
     close_ypf_system(
@@ -478,7 +459,6 @@ fn test_system_minimal() {
 
     performance_info!("🧪 Test mínimal: 1 servidor + 1 admin + 1 pump + 1 tarjeta");
 
-    // 1. Solo 1 servidor
     let server_process = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -488,7 +468,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(5));
 
-    // 2. Solo 1 company admin
     let company_admin = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -500,7 +479,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(3));
 
-    // 3. Solo 1 regional admin
     let regional_admin = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -512,7 +490,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(3));
 
-    // 4. Solo 1 pump
     let pump = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -528,7 +505,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(5));
 
-    // 5. Solo 1 tarjeta without initial balance argument
     let mut card = std::process::Command::new("cargo")
         .arg("run")
         .arg("--package")
@@ -546,7 +522,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(3));
 
-    // 6. 1 transacción with very small amount
     if let Some(mut stdin) = card.stdin.take() {
         performance_info!("Enviando transacción de 1 litro");
         let _ = stdin.write_all(b"no\n1\n");
@@ -555,7 +530,6 @@ fn test_system_minimal() {
 
     std::thread::sleep(Duration::from_secs(10));
 
-    // 7. Cleanup
     close_ypf_system(
         server_process,
         Some(vec![company_admin]),
