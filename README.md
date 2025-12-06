@@ -204,31 +204,37 @@ El sistema incluye una suite completa de tests de integración que validan difer
 **Algoritmo Bully (Leader Election):**
 - `test_global_bully_algorithm`: Verifica elección correcta del líder (mayor ID)
 - `test_leader_crash_recovery`: Valida re-elección automática tras caída del líder
-- `test_multiple_elections`: Prueba múltiples ciclos de elección consecutivos
 - `test_concurrent_elections`: Verifica comportamiento con elecciones simultáneas
+- `test_large_network_election`: Prueba elección en redes grandes con múltiples nodos
 
 **Comunicación entre Componentes:**
 - `test_card_pump_communication_only`: Valida protocolo TCP Card ↔ Pump
 - `test_regional_admin_pump_connection`: Verifica conexión Pump ↔ Regional Admin
 - `test_company_expense_processing`: Prueba flujo completo de procesamiento de gastos
+- `test_pump_leader_communication`: Comunicación entre pumps y líder
+- `test_communication_during_leader_change`: Comunicación durante cambio de líder
+- `test_stress_communication`: Manejo de múltiples solicitudes bajo carga (20 transacciones)
+- `test_complete_communication_flow`: Flujo completo de comunicación del sistema
+
+**Integración End-to-End:**
 - `test_complete_system_end_to_end`: Integración completa de todos los componentes
 - `test_system_resilience`: Resiliencia del sistema bajo fallas
-- `test_regional_admin_failover`: Failover automático entre Regional Admins
-- `test_concurrent_card_requests`: Manejo de múltiples solicitudes simultáneas
-- `test_pump_leader_communication`: Comunicación vía QUIC entre pumps y líder
+- `test_extreme_stress`: Prueba de estrés extremo con múltiples escenarios
 
 **Manejo de Gastos (Expenses):**
 - `test_expense_consistency_during_crash`: Consistencia de gastos durante caídas
-- `test_expense_buffering_during_disconnect`: Buffering de gastos ante desconexión
+- `test_expense_recovery_basic`: Recuperación básica de gastos
 - `test_high_volume_expenses`: Procesamiento bajo alta carga de transacciones
 
 **Tolerancia a Fallos - Resultados Pendientes:**
-- `test_pump_pending_result_buffer_on_card_reconnect`: Buffer de resultados para tarjetas desconectadas
-- `test_pending_result_cleanup_after_delivery`: Limpieza correcta tras entrega de resultados
-- `test_pending_result_not_duplicated_on_retry`: Prevención de duplicados en reintentos
+- `test_basic_pending_result_storage`: Almacenamiento básico de resultados pendientes
+- `test_pending_result_removal`: Eliminación correcta de resultados pendientes
+- `test_pending_result_on_connection_failure`: Resultados pendientes ante falla de conexión
+- `test_card_reconnection_with_pending_result`: Reconexión de tarjeta con resultado pendiente
 - `test_multiple_cards_pending_results`: Manejo de múltiples tarjetas con resultados pendientes
 - `test_pending_result_survives_pump_restart`: Persistencia de resultados ante reinicio de pump
-- `test_card_checks_pending_result_before_new_request`: Validación de resultados pendientes antes de nueva solicitud
+- `test_regional_admin_sequential_failover`: Failover secuencial entre Regional Admins
+- `test_regional_admin_sequential_failover_with_connection_test`: Failover con prueba de conexión
 
 ### Ejecutar Todos los Tests
 
