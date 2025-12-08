@@ -1,42 +1,31 @@
 use actix::prelude::*;
-use common::company_info;
+use common::{company_debug, company_info};
 use std::collections::HashMap;
 
 use crate::company::CompanyHandler;
-use crate::company::ServiceStationReconnected;
-use crate::company::StoreRegionalAdminHandler;
+use crate::company::{AttachCompanyAdmin, ServiceStationReconnected, StoreRegionalAdminHandler};
+use crate::persistence::PersistenceActor;
 use crate::regional::RegionalAdminHandler;
+use tokio::net::TcpStream;
 
 pub type CompanyId = u32;
 
 pub struct RegistryActor {
     companies: HashMap<CompanyId, Addr<CompanyHandler>>,
-}
-
-impl Default for RegistryActor {
-    fn default() -> Self {
-        Self::new()
-    }
+    persistence: Addr<PersistenceActor>,
 }
 
 impl RegistryActor {
-    pub fn new() -> Self {
+    pub fn new(persistence: Addr<PersistenceActor>) -> Self {
         RegistryActor {
             companies: HashMap::new(),
+            persistence,
         }
     }
 }
 
 impl Actor for RegistryActor {
     type Context = Context<Self>;
-}
-
-/// Message for register company
-#[derive(Message)]
-#[rtype(result = "()")]
-pub struct RegisterCompany {
-    pub company_id: CompanyId,
-    pub addr: Addr<CompanyHandler>,
 }
 
 /// Message for obtain CompanyHandler address
@@ -48,19 +37,17 @@ pub struct GetCompanyAddr {
 
 #[derive(Message)]
 #[rtype(result = "()")]
+pub struct CreateOrConnectCompany {
+    pub company_id: CompanyId,
+    pub admin_stream: Option<TcpStream>,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
 pub struct NotifyServiceStationReconnection {
     pub service_station_id: String,
     pub regional_admin_id: String,
     pub regional_admin_handler: Addr<RegionalAdminHandler>,
-}
-
-impl Handler<RegisterCompany> for RegistryActor {
-    type Result = ();
-
-    fn handle(&mut self, msg: RegisterCompany, _ctx: &mut Self::Context) {
-        company_info!("[REGISTRY] Registering company {}", msg.company_id);
-        self.companies.insert(msg.company_id, msg.addr);
-    }
 }
 
 impl Handler<GetCompanyAddr> for RegistryActor {
@@ -69,6 +56,35 @@ impl Handler<GetCompanyAddr> for RegistryActor {
     fn handle(&mut self, msg: GetCompanyAddr, _ctx: &mut Self::Context) -> Self::Result {
         let res = self.companies.get(&msg.company_id).cloned();
         MessageResult(res)
+    }
+}
+
+impl Handler<CreateOrConnectCompany> for RegistryActor {
+    type Result = ();
+
+    fn handle(&mut self, msg: CreateOrConnectCompany, _ctx: &mut Context<Self>) {
+        let company_id = msg.company_id;
+
+        if let Some(addr) = self.companies.get(&company_id) {
+            company_debug!(
+                "[REGISTRY] CompanyHandler {} already exists! Connecting CompanyAdmin...",
+                company_id
+            );
+
+            if let Some(stream) = msg.admin_stream {
+                addr.do_send(AttachCompanyAdmin { stream });
+            }
+            return;
+        }
+
+        let persistence = self.persistence.clone();
+        let addr = CompanyHandler::create(|_| CompanyHandler::new(company_id, persistence));
+        if let Some(stream) = msg.admin_stream {
+            addr.do_send(AttachCompanyAdmin { stream });
+        }
+
+        self.companies.insert(company_id, addr);
+        company_info!("[REGISTRY] CompanyHandler {} created!", company_id);
     }
 }
 

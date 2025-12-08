@@ -1,10 +1,12 @@
-use crate::company::CompanyHandler;
+use std::path::Path;
+
 use crate::persistence::PersistenceActor;
 use crate::regional::RegionalAdminHandler;
-use crate::registry::RegistryActor;
+use crate::registry::{CreateOrConnectCompany, RegistryActor};
 use actix::prelude::*;
 use common::constants::PROVINCES;
 use common::{company_debug, company_error, company_info};
+use tokio::fs;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -17,14 +19,51 @@ pub struct Server {
 
 impl Server {
     pub fn new(addr: &str) -> Self {
-        let registry = RegistryActor::new().start();
         let persistence = PersistenceActor.start();
+        let registry = RegistryActor::new(persistence.clone()).start();
 
         Server {
             address: addr.to_string(),
             registry,
             persistence,
         }
+    }
+
+    pub async fn restore_companies(&self) {
+        let registry = self.registry.clone();
+
+        let data_dir = Path::new("data");
+        if !data_dir.exists() {
+            company_debug!("[SERVER] No persisted companies found");
+            return;
+        }
+
+        let mut entries = match fs::read_dir(data_dir).await {
+            Ok(e) => e,
+            Err(_) => return,
+        };
+
+        company_info!("[SERVER] Restoring companies from disk...");
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+
+            if path.extension().and_then(|e| e.to_str()) != Some("json") {
+                continue;
+            }
+
+            #[allow(clippy::collapsible_if)]
+            if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
+                if let Ok(company_id) = stem.parse::<u32>() {
+                    registry.do_send(CreateOrConnectCompany {
+                        company_id,
+                        admin_stream: None,
+                    });
+                }
+            }
+        }
+
+        company_debug!("[SERVER] Companies restoring completed!");
     }
 
     pub async fn connect_to_regional_admins(&self) {
@@ -128,14 +167,10 @@ impl Server {
 
                         match connect_type {
                             "COMPANY" => {
-                                CompanyHandler::create(|ctx| {
-                                    CompanyHandler::new(
-                                        stream,
-                                        ctx,
-                                        id,
-                                        registry.clone(),
-                                        persistence.clone(),
-                                    )
+                                let company_id = id.parse::<u32>().unwrap_or(0);
+                                registry.do_send(CreateOrConnectCompany {
+                                    company_id,
+                                    admin_stream: Some(stream),
                                 });
                             }
 

@@ -1,6 +1,4 @@
-use actix::{
-    Actor, ActorContext, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture,
-};
+use actix::{Actor, ActorFutureExt, Addr, AsyncContext, Context, Handler, Message, WrapFuture};
 use common::{company_debug, company_error, company_info};
 use std::collections::HashMap;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -10,7 +8,6 @@ use tokio::task;
 
 use crate::persistence::*;
 use crate::regional::{RegionalAdminHandler, SendPaymentProcessed};
-use crate::registry::{RegisterCompany, RegistryActor};
 use common::message::*;
 use common::tcp_protocol::TCPProtocol;
 
@@ -44,12 +41,17 @@ pub struct ServiceStationReconnected {
     pub regional_admin_id: String,
 }
 
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct AttachCompanyAdmin {
+    pub stream: TcpStream,
+}
+
 #[allow(dead_code)]
 pub struct CompanyHandler {
     company_id: u32,
     reader: Option<OwnedReadHalf>,
     writer: Option<OwnedWriteHalf>,
-    registry: Addr<RegistryActor>,
     persistence: Addr<PersistenceActor>,
     balance: u32,
     cards: HashMap<u32, Card>,
@@ -58,41 +60,31 @@ pub struct CompanyHandler {
 }
 
 impl CompanyHandler {
-    pub fn new(
-        stream: TcpStream,
-        ctx: &mut Context<Self>,
-        company_id: String,
-        registry: Addr<RegistryActor>,
-        persistence: Addr<PersistenceActor>,
-    ) -> Self {
-        // después de crear la instancia:
+    pub fn new(company_id: u32, persistence: Addr<PersistenceActor>) -> Self {
         let path = format!("data/{}.json", company_id);
+
         let mut balance = 0;
-        let mut cards: HashMap<u32, Card> = HashMap::new();
-        let mut pending_confirmations: HashMap<String, PendingConfirmation> = HashMap::new();
+        let mut cards = HashMap::new();
+        let mut pending_confirmations = HashMap::new();
+
         #[allow(clippy::collapsible_if)]
         if let Ok(data) = std::fs::read_to_string(&path) {
             if let Ok(state) = serde_json::from_str::<CompanyStateData>(&data) {
-                company_info!("[CompanyHandler {}] State persisted by JSON.", company_id);
+                company_debug!("[CompanyHandler {}] State restored by JSON", company_id);
                 balance = state.balance;
                 cards = state.cards;
                 pending_confirmations = state.pending_confirmations;
             }
         }
-
-        registry.do_send(RegisterCompany {
-            company_id: company_id.parse::<u32>().unwrap_or(0),
-            addr: ctx.address(),
-        });
-
+        /*
         let (reader, writer) = stream.into_split();
         company_info!("[CompanyHandler {}] Company connected!", company_id);
+        */
 
         CompanyHandler {
-            company_id: company_id.parse::<u32>().unwrap_or(0),
-            reader: Some(reader),
-            writer: Some(writer),
-            registry,
+            company_id,
+            reader: None,
+            writer: None,
             persistence,
             balance,
             cards,
@@ -505,7 +497,7 @@ impl Actor for CompanyHandler {
 
     fn started(&mut self, ctx: &mut Self::Context) {
         company_info!("[CompanyHandler {}] Actor started.", self.company_id);
-        self.spawn_read_loop(ctx);
+
         ctx.run_interval(std::time::Duration::from_secs(5), |act, ctx| {
             act.retry_pending_confirmations(ctx);
         });
@@ -528,12 +520,14 @@ pub struct Disconnect;
 impl Handler<Disconnect> for CompanyHandler {
     type Result = ();
 
-    fn handle(&mut self, _msg: Disconnect, ctx: &mut Self::Context) {
-        company_debug!(
-            "[CompanyHandler {}] Client disconnected! Closing actor...",
+    fn handle(&mut self, _msg: Disconnect, _ctx: &mut Self::Context) {
+        company_info!(
+            "[CompanyHandler {}] CompanyAdmin disconnected! Closing TCP connection...",
             self.company_id
         );
-        ctx.stop();
+
+        self.reader = None;
+        self.writer = None;
     }
 }
 
@@ -858,6 +852,23 @@ impl Handler<ServiceStationReconnected> for CompanyHandler {
         }
 
         self.persist_state();
+    }
+}
+
+impl Handler<AttachCompanyAdmin> for CompanyHandler {
+    type Result = ();
+
+    fn handle(&mut self, msg: AttachCompanyAdmin, ctx: &mut Context<Self>) {
+        let (reader, writer) = msg.stream.into_split();
+        self.reader = Some(reader);
+        self.writer = Some(writer);
+
+        company_info!(
+            "[CompanyHandler {}] CompanyAdmin connected (attaching TCP)",
+            self.company_id
+        );
+
+        self.spawn_read_loop(ctx);
     }
 }
 

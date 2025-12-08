@@ -8,6 +8,7 @@ async fn main() {
     company_info!("[SERVER] Starting system...");
     let server = Server::new(format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT).as_str());
 
+    server.restore_companies().await;
     server.connect_to_regional_admins().await;
 
     actix_rt::spawn(async move {

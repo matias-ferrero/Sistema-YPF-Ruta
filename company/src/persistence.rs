@@ -77,9 +77,9 @@ impl Handler<PersistCompanyState> for PersistenceActor {
             let _ = fs::create_dir_all("data").await;
 
             if let Err(e) = fs::write(&file_path, msg.json_state).await {
-                company_debug!("[Persistence] ERROR al escribir {} → {}", file_path, e);
+                company_debug!("[Persistence] ERROR writing {}: {}", file_path, e);
             } else {
-                company_info!("[Persistence] Guardado {}", file_path);
+                company_info!("[Persistence] Saved {} !", file_path);
             }
         });
     }
