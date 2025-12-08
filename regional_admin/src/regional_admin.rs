@@ -121,6 +121,16 @@ impl RegionalAdmin {
                                 //               or: "COMPANY <address>"
                                 let parts: Vec<&str> = handshake.split_whitespace().collect();
 
+                                if parts.is_empty() {
+                                    crash_info!(
+                                        "❌ RegionalAdmin for {} (ID: {}) received empty handshake from {}.",
+                                        province_name,
+                                        province_id,
+                                        peer_address
+                                    );
+                                    continue;
+                                }
+
                                 if parts[0] == "PUMP" {
                                     if parts.len() < 3 {
                                         crash_info!(

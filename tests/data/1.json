@@ -1,26 +1,56 @@
 {
-  "balance": 177516,
+  "balance": 177500051,
   "cards": {
-    "7": {
-      "saldo_actual": 17269,
+    "1": {
+      "saldo_actual": 14531081,
       "gastos_recientes": [
         {
-          "company_id": 9,
-          "card_id": 7,
+          "company_id": 1,
+          "card_id": 1,
           "total": 1606,
           "date": "2025-12-04"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-06"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-08"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-08"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-08"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-08"
+        },
+        {
+          "company_id": 1,
+          "card_id": 1,
+          "total": 1606,
+          "date": "2025-12-08"
         }
       ]
     },
     "2": {
-      "saldo_actual": 14539,
+      "saldo_actual": 14531081,
       "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 4,
-          "total": 1606,
-          "date": "2025-12-04"
-        },
         {
           "company_id": 1,
           "card_id": 2,
@@ -32,110 +62,54 @@
           "card_id": 2,
           "total": 1606,
           "date": "2025-12-06"
-        }
-      ]
-    },
-    "4": {
-      "saldo_actual": 17751,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 4,
-          "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "6": {
-      "saldo_actual": 193576,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 2,
-          "total": 1606,
-          "date": "2025-12-04"
-        },
-        {
-          "company_id": 9,
-          "card_id": 2,
-          "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "5": {
-      "saldo_actual": 17912,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 5,
-          "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "1": {
-      "saldo_actual": 14539,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 4,
-          "total": 1606,
-          "date": "2025-12-04"
         },
         {
           "company_id": 1,
-          "card_id": 1,
+          "card_id": 2,
           "total": 1606,
-          "date": "2025-12-04"
+          "date": "2025-12-08"
         },
         {
           "company_id": 1,
-          "card_id": 1,
+          "card_id": 2,
           "total": 1606,
-          "date": "2025-12-06"
-        }
-      ]
-    },
-    "9": {
-      "saldo_actual": 17751,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 4,
-          "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "10": {
-      "saldo_actual": 193576,
-      "gastos_recientes": [
-        {
-          "company_id": 9,
-          "card_id": 1,
-          "total": 1606,
-          "date": "2025-12-04"
+          "date": "2025-12-08"
         },
         {
-          "company_id": 9,
-          "card_id": 1,
+          "company_id": 1,
+          "card_id": 2,
           "total": 1606,
-          "date": "2025-12-04"
-        }
-      ]
-    },
-    "3": {
-      "saldo_actual": 195182,
-      "gastos_recientes": [
+          "date": "2025-12-08"
+        },
         {
-          "company_id": 9,
-          "card_id": 3,
+          "company_id": 1,
+          "card_id": 2,
           "total": 1606,
-          "date": "2025-12-04"
+          "date": "2025-12-08"
+        },
+        {
+          "company_id": 1,
+          "card_id": 2,
+          "total": 1606,
+          "date": "2025-12-08"
         }
       ]
     }
   },
-  "pending_confirmations": {}
+  "pending_confirmations": {
+    "127.0.0.1:21000:1:2:1606:2025-12-08": {
+      "pump_address": "127.0.0.1:21000",
+      "expense": {
+        "company_id": 1,
+        "card_id": 2,
+        "total": 1606,
+        "date": "2025-12-08"
+      },
+      "accepted": true,
+      "timestamp": 1765236378,
+      "retry_count": 10,
+      "regional_admin_id": "11",
+      "service_station_id": "0"
+    }
+  }
 }

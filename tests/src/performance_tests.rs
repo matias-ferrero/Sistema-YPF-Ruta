@@ -36,7 +36,7 @@ pub fn setup_card(i: u32) -> (u32, u32, u32, u32) {
     let _cards_per_company = CANT_CARDS / CANT_COMPANYS; // 40/10 = 4
 
     let province_id = i % CANT_REGIONAL_ADMINS; // 0-15
-    let service_station_id = (i / CANT_REGIONAL_ADMINS) % stations_per_province; // 0-3
+    let service_station_id = (i / CANT_REGIONAL_ADMINS) % stations_per_province; // 0
     let company_id = i % CANT_COMPANYS; // 0-9
     let card_id = (i / CANT_COMPANYS) + 1; // 1-4
 
@@ -300,9 +300,9 @@ fn test_system_load() {
                 .arg(province_id.to_string())
                 .arg("--station")
                 .arg(service_station_id.to_string())
-                .stdin(Stdio::null()) // ✅ Agregar esto
-                .stdout(Stdio::null()) // ✅ Agregar esto
-                .stderr(Stdio::null()) // ✅ Agregar esto
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
                 .spawn()
                 .expect("❌ Error al iniciar un Surtidor.");
 
@@ -437,7 +437,7 @@ fn test_system_load() {
     }
 
     // Aumentar tiempo de espera para que las transacciones se completen
-    std::thread::sleep(Duration::from_secs(300));
+    std::thread::sleep(Duration::from_secs(10));
     performance_info!("Cerrando el Sistema YPF...");
 
     close_ypf_system(
