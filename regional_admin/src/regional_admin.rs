@@ -1,3 +1,4 @@
+use crate::message::StoreCompanyConnection;
 use actix::{Actor, Addr, AsyncContext, Context, Handler};
 use common::constants::{COMPANY_LEADER_PORT, LOCALHOST, get_province_name};
 use common::message::{Expense, MsgType, RegionalAdminMessage};
@@ -10,7 +11,10 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
 use crate::connection_actor::RegionalAdminConnectionActor;
-use crate::message::*;
+use crate::message::{
+    CompanyPaymentProcessed, PumpConnection, PumpExpense, SendPaymentProcessedToPump, SendToClient,
+    SendToCompanyFailed, SendToPumpFailed, SendToPumpSuccess,
+};
 
 #[derive(Clone, Debug)]
 pub enum PendingMessageType {
@@ -45,6 +49,7 @@ pub struct RegionalAdmin {
     service_station_connections: HashMap<String, Addr<RegionalAdminConnectionActor>>, // service_station_id -> leader connection actor
     company_connection: Option<Addr<RegionalAdminConnectionActor>>,
     pending_messages: HashMap<String, Vec<PendingMessage>>, // Indexed by service_station_id
+    pending_company_messages: Vec<RegionalAdminMessage>, // Buffer for unsent messages to the company
 }
 
 impl RegionalAdmin {
@@ -62,6 +67,7 @@ impl RegionalAdmin {
             service_station_connections: HashMap::new(),
             company_connection: None,
             pending_messages: HashMap::new(),
+            pending_company_messages: Vec::new(),
         }
     }
 
@@ -377,6 +383,18 @@ impl RegionalAdmin {
             }
         }
     }
+
+    fn resend_pending_company_messages(&mut self) {
+        if let Some(company_conn_actor) = &self.company_connection {
+            for msg in self.pending_company_messages.drain(..) {
+                company_conn_actor.do_send(SendToClient::new(MsgType::PumpExpense, msg));
+                fuel_info!(
+                    "📤 RegionalAdmin {} resent buffered message to Company Leader",
+                    self.id
+                );
+            }
+        }
+    }
 }
 
 impl Actor for RegionalAdmin {
@@ -503,6 +521,7 @@ impl Handler<StoreCompanyConnection> for RegionalAdmin {
     fn handle(&mut self, msg: StoreCompanyConnection, _ctx: &mut Self::Context) -> Self::Result {
         leader_info!("🏢 Storing connection to Company Leader");
         self.company_connection = Some(msg.connection);
+        self.resend_pending_company_messages(); // Resend buffered messages upon reconnection
     }
 }
 
@@ -521,15 +540,17 @@ impl Handler<PumpExpense> for RegionalAdmin {
             msg.expense.date
         );
 
+        let regional_msg = RegionalAdminMessage::PumpExpense {
+            pump_address: msg.pump_address.clone(),
+            expense: msg.expense.clone(),
+            service_station_id: msg.service_station_id.clone(),
+        };
+
         if let Some(company_conn_actor) = &self.company_connection {
-            let regional_msg = RegionalAdminMessage::PumpExpense {
-                pump_address: msg.pump_address.clone(),
-                expense: msg.expense.clone(),
-                service_station_id: msg.service_station_id.clone(),
-            };
-
-            company_conn_actor.do_send(SendToClient::new(MsgType::PumpExpense, regional_msg));
-
+            company_conn_actor.do_send(SendToClient::new(
+                MsgType::PumpExpense,
+                regional_msg.clone(),
+            ));
             fuel_debug!(
                 "✅ RegionalAdmin {} forwarded expense from pump '{}' (service_station: {}) to Company Leader",
                 self.id,
@@ -538,12 +559,25 @@ impl Handler<PumpExpense> for RegionalAdmin {
             );
         } else {
             crash_info!(
-                "❌ RegionalAdmin {} no connection found for Company Leader, cannot forward expense from pump '{}' (service_station: {})",
+                "❌ RegionalAdmin {} no connection found for Company Leader, buffering expense from pump '{}' (service_station: {})",
                 self.id,
                 msg.pump_address,
                 msg.service_station_id
             );
+            self.pending_company_messages.push(regional_msg); // Buffer the message
         }
+    }
+}
+
+impl Handler<SendToCompanyFailed> for RegionalAdmin {
+    type Result = ();
+
+    fn handle(&mut self, msg: SendToCompanyFailed, _ctx: &mut Self::Context) -> Self::Result {
+        crash_info!(
+            "❌ RegionalAdmin {} failed to send message to Company Leader, buffering message",
+            self.id
+        );
+        self.pending_company_messages.push(msg.message.clone()); // Buffer the failed message
     }
 }
 
