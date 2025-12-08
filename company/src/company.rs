@@ -9,6 +9,7 @@ use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::task;
 
 use crate::persistence::*;
+use crate::regional::{RegionalAdminHandler, SendPaymentProcessed};
 use crate::registry::{RegisterCompany, RegistryActor};
 use common::message::*;
 use common::tcp_protocol::TCPProtocol;
@@ -33,7 +34,7 @@ pub struct PaymentProcessedAck {
 #[rtype(result = "()")]
 pub struct StoreRegionalAdminHandler {
     pub regional_admin_id: String,
-    pub handler: Addr<crate::regional::RegionalAdminHandler>,
+    pub handler: Addr<RegionalAdminHandler>,
 }
 
 #[derive(Message)]
@@ -53,7 +54,7 @@ pub struct CompanyHandler {
     balance: u32,
     cards: HashMap<u32, Card>,
     pending_confirmations: HashMap<String, PendingConfirmation>,
-    regional_admin_handlers: HashMap<String, Addr<crate::regional::RegionalAdminHandler>>,
+    regional_admin_handlers: HashMap<String, Addr<RegionalAdminHandler>>,
 }
 
 impl CompanyHandler {
@@ -135,7 +136,7 @@ impl CompanyHandler {
                 expense.total
             );
 
-            regional_handler.do_send(crate::regional::SendPaymentProcessed {
+            regional_handler.do_send(SendPaymentProcessed {
                 pump_address: pump_address.to_string(),
                 expense: expense.clone(),
                 accepted,
@@ -732,7 +733,6 @@ impl Handler<ProcessPumpExpense> for CompanyHandler {
         self.pending_confirmations.insert(key, pending_confirmation);
         self.persist_state();
 
-        // Send PaymentProcessed to Regional Admin
         self.send_payment_processed_to_regional_admin(
             _ctx,
             &msg.regional_admin_id,

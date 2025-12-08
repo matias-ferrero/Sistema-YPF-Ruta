@@ -7,7 +7,8 @@ async fn main() {
     env_logger::init();
     company_info!("[SERVER] Starting system...");
     let server = Server::new(format!("{}:{}", LOCALHOST, COMPANY_LEADER_PORT).as_str());
-    company_info!("[SERVER] Listener initializated. Press Ctrl+C to stop.");
+
+    server.connect_to_regional_admins().await;
 
     actix_rt::spawn(async move {
         server.start_listener().await;

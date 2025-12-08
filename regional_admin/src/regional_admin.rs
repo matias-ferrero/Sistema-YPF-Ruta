@@ -99,7 +99,7 @@ impl RegionalAdmin {
                 match listener.accept().await {
                     Ok((stream, peer_address)) => {
                         fuel_info!(
-                            "RegionalAdmin for {} (ID: {}) accepted gas pump connection from: {}",
+                            "RegionalAdmin for {} (ID: {}) accepted connection from: {}",
                             province_name,
                             province_id,
                             peer_address
@@ -112,11 +112,79 @@ impl RegionalAdmin {
                         match buf_reader.read_line(&mut handshake).await {
                             Ok(_) => {
                                 // Handshake format: "PUMP <address> <service_station_id>"
+                                //               or: "COMPANY <address>"
                                 let parts: Vec<&str> = handshake.split_whitespace().collect();
 
-                                if parts.len() < 3 || parts[0] != "PUMP" {
+                                if parts[0] == "PUMP" {
+                                    if parts.len() < 3 {
+                                        crash_info!(
+                                            "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
+                                            province_name,
+                                            province_id,
+                                            peer_address,
+                                            handshake.trim()
+                                        );
+                                        continue;
+                                    }
+
+                                    let pump_address = parts[1].to_string();
+                                    let service_station_id = parts[2].to_string();
+
+                                    fuel_info!(
+                                        "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {} (service_station: {})",
+                                        province_name,
+                                        province_id,
+                                        pump_address,
+                                        service_station_id
+                                    );
+
+                                    let reader = buf_reader.into_inner();
+                                    let conn_actor = RegionalAdminConnectionActor::start(
+                                        reader,
+                                        write_half,
+                                        admin_addr.clone(),
+                                        pump_address.clone(),
+                                    );
+
+                                    admin_addr.do_send(PumpConnection {
+                                        pump_address,
+                                        service_station_id,
+                                        connection: conn_actor,
+                                    });
+                                } else if parts[0] == "COMPANY" {
+                                    if parts.len() < 2 {
+                                        crash_info!(
+                                            "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
+                                            province_name,
+                                            province_id,
+                                            peer_address,
+                                            handshake.trim()
+                                        );
+                                        continue;
+                                    }
+                                    let company_address = parts[1].to_string();
+
+                                    fuel_info!(
+                                        "✅ RegionalAdmin for {} (ID: {}) received handshake from Company Leader (Server): {}",
+                                        province_name,
+                                        province_id,
+                                        company_address,
+                                    );
+
+                                    let reader = buf_reader.into_inner();
+                                    let conn_actor = RegionalAdminConnectionActor::start(
+                                        reader,
+                                        write_half,
+                                        admin_addr.clone(),
+                                        company_address.clone(),
+                                    );
+
+                                    admin_addr.do_send(StoreCompanyConnection {
+                                        connection: conn_actor,
+                                    });
+                                } else {
                                     crash_info!(
-                                        "❌ RegionalAdmin for {} (ID: {}) received invalid handshake from {}: {}",
+                                        "❌ RegionalAdmin for {} (ID: {}) received unknown handshake type from {}: {}",
                                         province_name,
                                         province_id,
                                         peer_address,
@@ -124,31 +192,6 @@ impl RegionalAdmin {
                                     );
                                     continue;
                                 }
-
-                                let pump_address = parts[1].to_string();
-                                let service_station_id = parts[2].to_string();
-
-                                fuel_info!(
-                                    "✅ RegionalAdmin for {} (ID: {}) received handshake from pump: {} (service_station: {})",
-                                    province_name,
-                                    province_id,
-                                    pump_address,
-                                    service_station_id
-                                );
-
-                                let reader = buf_reader.into_inner();
-                                let conn_actor = RegionalAdminConnectionActor::start(
-                                    reader,
-                                    write_half,
-                                    admin_addr.clone(),
-                                    pump_address.clone(),
-                                );
-
-                                admin_addr.do_send(PumpConnection {
-                                    pump_address,
-                                    service_station_id,
-                                    connection: conn_actor,
-                                });
                             }
                             Err(e) => {
                                 crash_info!(

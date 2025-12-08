@@ -97,13 +97,6 @@ En el ejemplo anterior:
 -   Pump 3: puerto 10033 (10000 + 0×1000 + 3×10 + 3)
 -   Pump 4: puerto 10034 (10000 + 0×1000 + 3×10 + 4) - **LÍDER**
 
-### 4. **Empresa Handler (CompanyHandler)**
-
-Inicia el handler principal de una empresa:
-
-```bash
-cargo run --package company
-```
 
 ### 4. **Administrador de Empresa (CompanyAdminActor)**
 
@@ -116,7 +109,7 @@ cargo run --package company_admin -- <company_id>
 Ejemplo:
 
 ```bash
-cargo run --package company_admin -- 100
+cargo run --package company_admin -- 99
 ```
 
 ### 5. **Tarjeta Ruta (Card)**
