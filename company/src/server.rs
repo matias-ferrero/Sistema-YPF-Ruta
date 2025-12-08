@@ -72,14 +72,6 @@ impl Server {
         for province in PROVINCES.iter() {
             let addr = province.address;
             let province_id = province.id;
-            /*
-            company_debug!(
-                "[SERVER] Trying RegionalAdmin {} ({}) at {}",
-                province_id,
-                province.name,
-                addr
-            );
-            */
 
             match TcpStream::connect(addr).await {
                 Ok(mut stream) => {

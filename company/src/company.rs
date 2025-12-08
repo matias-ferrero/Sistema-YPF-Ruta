@@ -76,10 +76,6 @@ impl CompanyHandler {
                 pending_confirmations = state.pending_confirmations;
             }
         }
-        /*
-        let (reader, writer) = stream.into_split();
-        company_info!("[CompanyHandler {}] Company connected!", company_id);
-        */
 
         CompanyHandler {
             company_id,
