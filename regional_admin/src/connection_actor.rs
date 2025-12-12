@@ -3,9 +3,9 @@ use common::message::{CompanyMessage, MsgType, RegionalAdminMessage};
 use common::tcp_protocol::TCPProtocol;
 use common::{crash_info, election_debug, fuel_debug, fuel_info, leader_debug};
 use log::{debug, error};
-use serde::Serialize;
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
 
+use crate::message::SendToCompanyFailed;
 use crate::message::*;
 use crate::regional_admin::RegionalAdmin;
 
@@ -184,18 +184,23 @@ impl Actor for RegionalAdminConnectionActor {
     type Context = Context<Self>;
 }
 
-// TODO: Remove this handler if not needed
-impl<T: Serialize + Send + 'static> Handler<SendToClient<T>> for RegionalAdminConnectionActor {
+impl Handler<SendToClient<RegionalAdminMessage>> for RegionalAdminConnectionActor {
     type Result = ();
 
-    fn handle(&mut self, msg: SendToClient<T>, ctx: &mut Self::Context) -> Self::Result {
+    fn handle(
+        &mut self,
+        msg: SendToClient<RegionalAdminMessage>,
+        ctx: &mut Self::Context,
+    ) -> Self::Result {
         fuel_debug!("📤 ConnectionActor sending {:?} message", msg.msg_type);
 
         if let Some(mut writer) = self.writer.take() {
-            let msg_type = msg.msg_type;
+            let msg_type = msg.msg_type.clone();
+            let message_clone = msg.msg.clone();
             let fut = async move {
                 let send_result =
-                    TCPProtocol::send_with_writer(&mut writer, msg_type.clone(), &msg.msg).await;
+                    TCPProtocol::send_with_writer(&mut writer, msg_type.clone(), &message_clone)
+                        .await;
                 let is_ok = send_result.is_ok();
                 process_result(send_result, msg_type.clone());
                 (writer, is_ok)
@@ -208,6 +213,10 @@ impl<T: Serialize + Send + 'static> Handler<SendToClient<T>> for RegionalAdminCo
                     crash_info!(
                         "❌ ConnectionActor failed to send message - connection may be broken"
                     );
+
+                    actor
+                        .admin_addr
+                        .do_send(SendToCompanyFailed { message: msg.msg });
                 }
             });
 

@@ -1,5 +1,5 @@
 use actix::{Addr, Message};
-use common::message::{Expense, MsgType};
+use common::message::{Expense, MsgType, RegionalAdminMessage};
 use serde::{Deserialize, Serialize};
 
 use crate::connection_actor::RegionalAdminConnectionActor;
@@ -72,7 +72,7 @@ impl CompanyPaymentProcessed {
 }
 
 #[allow(dead_code)]
-#[derive(Message, Debug)]
+#[derive(Message, Debug, Clone)]
 #[rtype(result = "()")]
 pub struct StoreCompanyConnection {
     pub connection: Addr<RegionalAdminConnectionActor>,
@@ -94,8 +94,8 @@ pub struct SendToClient<T: Serialize + Send + 'static> {
     pub msg: T,
 }
 
-impl<T: Serialize + Send + 'static> SendToClient<T> {
-    pub fn new(msg_type: MsgType, msg: T) -> Self {
+impl SendToClient<RegionalAdminMessage> {
+    pub fn new(msg_type: MsgType, msg: RegionalAdminMessage) -> Self {
         Self { msg_type, msg }
     }
 }
@@ -127,4 +127,10 @@ pub struct SendPaymentProcessedToPump {
     pub expense: Expense,
     pub accepted: bool,
     pub service_station_id: String,
+}
+
+#[derive(Message)]
+#[rtype(result = "()")]
+pub struct SendToCompanyFailed {
+    pub message: RegionalAdminMessage,
 }
